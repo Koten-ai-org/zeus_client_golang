@@ -150,6 +150,20 @@ func (c *CatalogAPI) key(params LoadParams) ports.CatalogKey {
 	}
 }
 
+// BundledDir is CatalogOptions.BundledDir, otherwise a filesystem store's bundled dir.
+func (c *CatalogAPI) BundledDir() string {
+	if c == nil {
+		return ""
+	}
+	if c.opts.BundledDir != "" {
+		return c.opts.BundledDir
+	}
+	if s, ok := c.opts.Store.(*catalogfs.Store); ok && s != nil {
+		return s.BundledDir
+	}
+	return ""
+}
+
 func (c *CatalogAPI) dirs() (userDir, bundled string) {
 	userDir = c.opts.Config.ChatRequestsDir
 	bundled = c.opts.BundledDir

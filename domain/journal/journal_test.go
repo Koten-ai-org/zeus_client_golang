@@ -454,6 +454,7 @@ func TestEventTypeStrings(t *testing.T) {
 	}{
 		{EventTurnStarted, "turn.started"},
 		{EventTurnCompleted, "turn.completed"},
+		{EventInsightOutput, "insight_output"},
 		{EventSpanStarted, "span.started"},
 		{EventSpanEnded, "span.ended"},
 		{EventErrorRaised, "error.raised"},

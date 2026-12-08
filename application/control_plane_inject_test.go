@@ -311,6 +311,30 @@ func TestMockCatalogNoBriefIsNoop(t *testing.T) {
 	}
 }
 
+func TestPrepareSettingsDoesNotValidateInsightOutput(t *testing.T) {
+	doc := map[string]any{
+		"_format": "zeus.insight_output.v1",
+		"items": map[string]any{
+			"items": map[string]any{
+				"fields": map[string]any{
+					"abv": map[string]any{"type": "number"},
+				},
+			},
+		},
+	}
+	s, _, err := PrepareSettings(config.ClientSettings{InsightOutput: doc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.AIProcessResult {
+		t.Fatal("ai_process_result")
+	}
+	fields := s.InsightOutput["items"].(map[string]any)["items"].(map[string]any)["fields"].(map[string]any)
+	if fields["abv"].(map[string]any)["type"] != "number" {
+		t.Fatal("document changed")
+	}
+}
+
 func findRepoFile(t *testing.T, rel string) string {
 	t.Helper()
 	wd, err := os.Getwd()

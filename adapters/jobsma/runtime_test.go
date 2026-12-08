@@ -11,13 +11,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/koten-ai/koten_multi_agent_golang/multiagent"
 	"github.com/Koten-ai-org/zeus_client_golang/adapters/jobsma"
 	"github.com/Koten-ai-org/zeus_client_golang/api"
 	"github.com/Koten-ai-org/zeus_client_golang/config"
 	"github.com/Koten-ai-org/zeus_client_golang/domain"
 	"github.com/Koten-ai-org/zeus_client_golang/domain/journal"
 	"github.com/Koten-ai-org/zeus_client_golang/ports"
+	"github.com/koten-ai/koten_multi_agent_golang/multiagent"
 )
 
 type recordingZeus struct {

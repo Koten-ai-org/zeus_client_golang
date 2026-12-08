@@ -18,6 +18,7 @@ func (c RuntimeConfig) clone() RuntimeConfig {
 	out.Settings.StickyFlags = copyBoolMap(c.Settings.StickyFlags)
 	out.Settings.Messages = copyStringMap(c.Settings.Messages)
 	out.Settings.OutputRequest = copyAnyMap(c.Settings.OutputRequest)
+	out.Settings.InsightOutput = copyAnyMap(c.Settings.InsightOutput)
 	out.Settings.Rules = copyStringMap(c.Settings.Rules)
 	out.Settings.TenantRules = copyStringMap(c.Settings.TenantRules)
 	if len(c.Jobs.Models) == 0 {

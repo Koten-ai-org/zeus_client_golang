@@ -335,6 +335,108 @@ func TestCheckLineageRejectsBadIDShape(t *testing.T) {
 	requireCode(t, err, CodeCatalogLineageUnknown)
 }
 
+func TestInsightOutputOtherScopeIsNotChosen(t *testing.T) {
+	user := t.TempDir()
+	other := filepath.Join(user, "other__scope")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"insight_output_analytics.json", "insight_output.json"} {
+		if err := os.WriteFile(filepath.Join(other, name), []byte("{}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := ResolveInsightOutputPath(InsightResolveOpts{
+		Mode: "analytics", Bucket: "beer-sample", Scope: "_default", UserDir: user,
+	}); ok {
+		t.Fatal("other__scope must not be chosen")
+	}
+}
+
+func TestInsightOutputModeSpecificBeatsGeneric(t *testing.T) {
+	user := t.TempDir()
+	scope := filepath.Join(user, "beer-sample__default")
+	if err := os.MkdirAll(scope, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	modeFile := filepath.Join(scope, "insight_output_analytics.json")
+	generic := filepath.Join(scope, "insight_output.json")
+	if err := os.WriteFile(modeFile, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(generic, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(user, "insight_output_analytics.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := ResolveInsightOutputPath(InsightResolveOpts{
+		Mode: "analytics", Bucket: "beer-sample", Scope: "_default", UserDir: user,
+	})
+	if !ok || got != modeFile {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestInsightOutputScopeBeatsUserAndUserBeatsBundled(t *testing.T) {
+	user := t.TempDir()
+	scope := filepath.Join(user, "beer-sample__default")
+	if err := os.MkdirAll(scope, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	generic := filepath.Join(scope, "insight_output.json")
+	if err := os.WriteFile(generic, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(user, "insight_output_analytics.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := ResolveInsightOutputPath(InsightResolveOpts{
+		Mode: "analytics", Bucket: "beer-sample", Scope: "_default", UserDir: user,
+	})
+	if !ok || got != generic {
+		t.Fatalf("scope %q", got)
+	}
+	root := t.TempDir()
+	user = filepath.Join(root, "user")
+	if err := os.MkdirAll(user, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	general := filepath.Join(user, "insight_output.json")
+	if err := os.WriteFile(general, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bundled := filepath.Join(root, "bundled")
+	if err := os.MkdirAll(bundled, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundled, "insight_output_analytics.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, ok = ResolveInsightOutputPath(InsightResolveOpts{
+		Mode: "analytics", Bucket: "beer-sample", Scope: "_default", UserDir: user, BundledDir: bundled,
+	})
+	if !ok || got != general {
+		t.Fatalf("user %q", got)
+	}
+}
+
+func TestInsightOutputIgnoresMinDirectory(t *testing.T) {
+	user := t.TempDir()
+	minDir := filepath.Join(user, "beer-sample__default", "min")
+	if err := os.MkdirAll(minDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(minDir, "insight_output.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ResolveInsightOutputPath(InsightResolveOpts{
+		Mode: "analytics", Bucket: "beer-sample", Scope: "_default", UserDir: user,
+	}); ok {
+		t.Fatal("min/ must not be searched")
+	}
+}
+
 func TestLegacyV2PathUnchangedWhenBaseIDOmitted(t *testing.T) {
 	tmp := t.TempDir()
 	scope := filepath.Join(tmp, "beer-sample__default")

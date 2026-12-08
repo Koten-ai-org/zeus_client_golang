@@ -141,6 +141,9 @@ type ClientSettings struct {
 	ToolTrailEnabled        bool
 	ToolTrailInject         bool
 	ToolTrailMaxEntries     int
+	// InsightOutput is an optional zeus.insight_output.v1 document.
+	// Nil means unset. An empty map is a present document and is not validated here.
+	InsightOutput map[string]any
 }
 
 func (s ClientSettings) withAIProcessResult(v bool) ClientSettings {
@@ -208,6 +211,10 @@ func OverlaySettings(base, over ClientSettings) ClientSettings {
 	}
 	if len(out.TenantRules) == 0 {
 		out.TenantRules = base.TenantRules
+	}
+	// Nil inherits. An empty map is a whole document, not a fill from base.
+	if out.InsightOutput == nil {
+		out.InsightOutput = base.InsightOutput
 	}
 	return out
 }
@@ -550,6 +557,7 @@ func (c RuntimeConfig) ToPublicDict() map[string]any {
 			"sticky_flag_keys":            stickyKeys,
 			"message_keys":                msgKeys,
 			"has_output_request":          c.Settings.OutputRequest != nil,
+			"has_insight_output":          c.Settings.InsightOutput != nil,
 			"ruleset_id":                  nilIfEmpty(c.Settings.RulesetID),
 			"has_rules":                   len(c.Settings.Rules) > 0,
 			"ignore_user_tool_path_hints": c.Settings.IgnoreUserToolPathHints,

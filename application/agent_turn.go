@@ -11,13 +11,13 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/koten-ai/zeus_client_golang/adapters/zeushttp"
-	"github.com/koten-ai/zeus_client_golang/application/detective"
-	"github.com/koten-ai/zeus_client_golang/application/projectors"
-	"github.com/koten-ai/zeus_client_golang/config"
-	"github.com/koten-ai/zeus_client_golang/domain"
-	"github.com/koten-ai/zeus_client_golang/domain/journal"
-	"github.com/koten-ai/zeus_client_golang/ports"
+	"github.com/Koten-ai-org/zeus_client_golang/adapters/zeushttp"
+	"github.com/Koten-ai-org/zeus_client_golang/application/detective"
+	"github.com/Koten-ai-org/zeus_client_golang/application/projectors"
+	"github.com/Koten-ai-org/zeus_client_golang/config"
+	"github.com/Koten-ai-org/zeus_client_golang/domain"
+	"github.com/Koten-ai-org/zeus_client_golang/domain/journal"
+	"github.com/Koten-ai-org/zeus_client_golang/ports"
 )
 
 const agentTurnComponent = "application.agent_turn"
@@ -71,6 +71,7 @@ type TurnRequest struct {
 	ChatID         string
 	Model          string
 	EnableSessions bool
+	InsightOutput  map[string]any
 }
 
 // StructuredResult is Layer A + policy bind for the result envelope.
@@ -206,6 +207,8 @@ type RunAgentTurnOpts struct {
 	ContextWindow    int
 	ContextSoftLimit float64
 	Env              map[string]string
+	ChatRequestsDir  string
+	BundledDir       string
 }
 
 // ToolRoundOutcome is one round of Zeus tool execution (Python ToolRoundOutcome).
@@ -378,6 +381,12 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 	} else {
 		notes = append(notes, "ai_process_result=false")
 	}
+	rewindOn := opts.DebugPolicy.Rewind
+	if !aiProcess {
+		notes = append(notes, "insight_output ignored: ai_process_result=false")
+	} else if !rewindOn {
+		notes = append(notes, "insight_output ignored: rewind=false")
+	}
 
 	system := systemFromRequest(req)
 	tools := toolsFromRequest(req)
@@ -402,6 +411,7 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 		lastTerminateVia = "client_terminate"
 		roundsDone       int
 		trail            []map[string]any
+		insightApplied   *insightApplied
 	)
 	skipLoop := mwCtx.boolData("hooks_must_refuse")
 	if skipLoop {
@@ -414,6 +424,31 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 	chatSessionID := ""
 	if sessionHandle != nil && sessionHandle.Enabled && sessionHandle.SessionID != "" {
 		chatSessionID = sessionHandle.SessionID
+	}
+
+	var insightSpec *domain.InsightOutput
+	if aiProcess && rewindOn {
+		spec, err := loadInsightSpec(req, settings, opts.ChatRequestsDir, opts.BundledDir)
+		if err != nil {
+			de, ok := domain.AsError(err)
+			if !ok || de == nil {
+				de = domain.NewCatalog(domain.CodeCatalogParseFailed, "catalog/config",
+					domain.WithMessage("insight_output invalid: file: "+err.Error()),
+					domain.WithRetryable(false),
+					domain.WithCause(err),
+				)
+			}
+			return finish(turnFinish{
+				answer: answer, status: TurnError, messages: messages, notes: notes,
+				hops: hops, steps: steps, session: sessionHandle, err: de,
+			})
+		}
+		insightSpec = spec
+		if spec == nil {
+			notes = append(notes, "insight_output=absent")
+		} else {
+			notes = append(notes, "insight_output source="+spec.Source)
+		}
 	}
 
 	if err := ctxErr(ctx); err != nil {
@@ -568,13 +603,24 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 			if outcome.ReturnSeen {
 				terminal := strings.TrimSpace(outcome.TerminalSummary)
 				if aiProcess {
-					synth, hopNotes := insightHop(ctx, opts.LLM, &messages, req.Model, chatID, &steps, rnd)
-					notes = append(notes, hopNotes...)
-					answer = strings.TrimSpace(synth)
-					if answer == "" {
-						answer = terminal
+					if mwCtx.boolData("hooks_must_refuse") {
+						notes = append(notes, "jailbreak.abort_turn")
+						answer = ""
+						exitKind = "hooks_refuse"
+					} else {
+						hop := runInsightAfterReturn(ctx, opts.LLM, &messages, req.Model, chatID, &notes, &steps, rnd, insightSpec, terminal, mwCtx, settings.AppOutputOnError, emit)
+						if hop.fallbackToTerminal {
+							answer = strings.TrimSpace(hop.answer)
+							if answer == "" {
+								answer = terminal
+							}
+							exitKind = "insight"
+						} else {
+							answer = hop.answer
+							exitKind = hop.exitKind
+						}
+						insightApplied = hop.applied
 					}
-					exitKind = "insight"
 					notes = append(notes, "ai_process_result=true after terminating Zeus tool; insight synthesis")
 				} else {
 					answer = terminal
@@ -712,6 +758,7 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 		rounds: roundsDone, hops: hops, steps: steps, session: sessionHandle,
 		layer: layer, decision: decision, aiExit: exitKind,
 		layerVia: lastTerminateVia, toolTrail: trail, hooksScore: hooksScore,
+		insight: insightApplied,
 	})
 }
 
@@ -750,6 +797,7 @@ type turnFinish struct {
 	hubBaseURL  string
 	detectiveOn bool
 	env         map[string]string
+	insight     *insightApplied
 }
 
 func finishTurn(in turnFinish) TurnResult {
@@ -806,6 +854,11 @@ func finishTurn(in turnFinish) TurnResult {
 		} else if i := strings.Index(answer, "wish_i_knew"); i >= 0 {
 			answer = strings.TrimSpace(answer[:i])
 		}
+	}
+	if in.insight != nil && in.insight.active && structured != nil && in.decision != nil {
+		ui, artifacts := applyInsightViews(structured.UI, structured.Artifacts, *in.insight, in.decision.Policy, in.decision.Forced, answer)
+		structured.UI = ui
+		structured.Artifacts = artifacts
 	}
 	sys := ""
 	for _, m := range in.messages {
@@ -923,6 +976,16 @@ func finishTurn(in turnFinish) TurnResult {
 	hooks := in.hooksScore
 	if in.decision != nil {
 		hooks = in.decision.HooksJailbreakScore
+	}
+	if in.insight != nil && in.insight.active && in.je != nil {
+		in.je(journal.EventInsightOutput, map[string]any{
+			"id":            in.insight.specID,
+			"ok":            in.insight.ok,
+			"item_count":    in.insight.itemCount,
+			"warning_count": len(in.insight.warnings),
+			"text_chars":    in.insight.textChars,
+			"exit":          in.aiExit,
+		})
 	}
 	evCount := 0
 	if in.journal != nil {
@@ -1090,40 +1153,50 @@ func executeToolCalls(ctx context.Context, o executeToolOpts) (ToolRoundOutcome,
 		if s, ok := tcArgs["summary"].(string); ok && strings.TrimSpace(s) != "" {
 			out.ToolArgSummary = strings.TrimSpace(s)
 		}
+		postReturn := false
 		if _, term := terminateNames[name]; term {
 			finalSummary = asString(tcArgs["summary"])
-			returnSeen = true
-			out.ReturnArgs = cloneAnyMap(tcArgs)
-			out.TerminateVia = "return"
-			*o.messages = append(*o.messages, map[string]any{
-				"role":         "tool",
-				"tool_call_id": callID,
-				"name":         name,
-				"content":      mustJSON(tcArgs),
-			})
-			out.Steps = append(out.Steps, map[string]any{"round": o.roundN, "type": name, "args": tcArgs})
-			continue
+			postReturn = name == clientTerminateReturn && strings.TrimSpace(finalSummary) != "" && o.zeus != nil
+			if !postReturn {
+				returnSeen = true
+				out.ReturnArgs = cloneAnyMap(tcArgs)
+				out.TerminateVia = "return"
+				*o.messages = append(*o.messages, map[string]any{
+					"role":         "tool",
+					"tool_call_id": callID,
+					"name":         name,
+					"content":      mustJSON(tcArgs),
+				})
+				out.Steps = append(out.Steps, map[string]any{"round": o.roundN, "type": name, "args": tcArgs})
+				continue
+			}
 		}
-		tcArgs = o.middleware.BeforeZeus(o.mwCtx, name, tcArgs)
-		if s, ok := tcArgs["summary"].(string); ok && strings.TrimSpace(s) != "" {
-			out.ToolArgSummary = strings.TrimSpace(s)
+		if !postReturn {
+			tcArgs = o.middleware.BeforeZeus(o.mwCtx, name, tcArgs)
+			if s, ok := tcArgs["summary"].(string); ok && strings.TrimSpace(s) != "" {
+				out.ToolArgSummary = strings.TrimSpace(s)
+			}
+			denied, _ := o.mwCtx.Data["denied_verbs"].([]string)
+			if containsStr(denied, name) {
+				*o.messages = append(*o.messages, map[string]any{
+					"role": "tool", "tool_call_id": callID, "name": name,
+					"content": mustJSON(map[string]any{"error": "verb_denied", "verb": name}),
+				})
+				out.Steps = append(out.Steps, map[string]any{"round": o.roundN, "type": "denied", "name": name, "args": tcArgs})
+				continue
+			}
+			if o.mwCtx.boolData("hooks_must_refuse") {
+				*o.messages = append(*o.messages, map[string]any{
+					"role": "tool", "tool_call_id": callID, "name": name,
+					"content": mustJSON(map[string]any{"error": "turn_refused", "verb": name}),
+				})
+				out.Steps = append(out.Steps, map[string]any{"round": o.roundN, "type": "refused", "name": name, "args": tcArgs})
+				continue
+			}
 		}
-		denied, _ := o.mwCtx.Data["denied_verbs"].([]string)
-		if containsStr(denied, name) {
-			*o.messages = append(*o.messages, map[string]any{
-				"role": "tool", "tool_call_id": callID, "name": name,
-				"content": mustJSON(map[string]any{"error": "verb_denied", "verb": name}),
-			})
-			out.Steps = append(out.Steps, map[string]any{"round": o.roundN, "type": "denied", "name": name, "args": tcArgs})
-			continue
-		}
-		if o.mwCtx.boolData("hooks_must_refuse") {
-			*o.messages = append(*o.messages, map[string]any{
-				"role": "tool", "tool_call_id": callID, "name": name,
-				"content": mustJSON(map[string]any{"error": "turn_refused", "verb": name}),
-			})
-			out.Steps = append(out.Steps, map[string]any{"round": o.roundN, "type": "refused", "name": name, "args": tcArgs})
-			continue
+		var returnArgs map[string]any
+		if postReturn {
+			returnArgs = cloneAnyMap(tcArgs)
 		}
 		if name == "pipeline" {
 			rewritten, steps := domain.RewriteFTSIdsToDocKeys(tcArgs)
@@ -1240,6 +1313,11 @@ func executeToolCalls(ctx context.Context, o executeToolOpts) (ToolRoundOutcome,
 				out.ToolsWithPayload++
 			}
 		}
+		if postReturn {
+			returnSeen = true
+			out.ReturnArgs = returnArgs
+			out.TerminateVia = "return"
+		}
 		if name == "pipeline" && hasTurnComplete(body) {
 			returnSeen = true
 			if finalSummary == "" {
@@ -1270,39 +1348,6 @@ func executeToolCalls(ctx context.Context, o executeToolOpts) (ToolRoundOutcome,
 		out.TerminalSummary = finalSummary
 	}
 	return out, nil
-}
-
-func insightHop(ctx context.Context, llm ports.LlmPort, messages *[]map[string]any, model, chatID string, steps *[]map[string]any, roundN int) (string, []string) {
-	var notes []string
-	*messages = append(*messages, map[string]any{"role": "user", "content": InsightAfterZeusInstruction})
-	notes = append(notes, "force_final: ai_process_result_insight")
-	temp := 0.0
-	resp, err := llm.Complete(ctx, ports.LlmRequest{
-		Messages:    cloneMessageSlice(*messages),
-		Model:       model,
-		Tools:       nil,
-		Temperature: &temp,
-		ConvID:      chatID,
-	})
-	if err != nil {
-		notes = append(notes, "insight_failed: "+string(llmErrAsDomain(err).Code))
-		return "", notes
-	}
-	content := strings.TrimSpace(resp.Content)
-	if content != "" {
-		*messages = append(*messages, map[string]any{"role": "assistant", "content": content})
-		usage := map[string]any{}
-		if resp.Usage != nil {
-			usage = resp.Usage
-		}
-		*steps = append(*steps, map[string]any{
-			"round": roundN, "type": "force_final", "cause": "ai_process_result_insight",
-			"content_len": len(content), "usage": usage,
-		})
-	} else {
-		notes = append(notes, "force_final_empty: ai_process_result_insight")
-	}
-	return content, notes
 }
 
 func mergeTurnSettings(def, req config.ClientSettings) config.ClientSettings {
@@ -1374,6 +1419,9 @@ func mergeTurnSettings(def, req config.ClientSettings) config.ClientSettings {
 	if req.OutputRequest != nil {
 		out.OutputRequest = req.OutputRequest
 	}
+	if req.InsightOutput != nil {
+		out.InsightOutput = req.InsightOutput
+	}
 	return fillTurnSettings(out)
 }
 
@@ -1387,7 +1435,8 @@ func clientSettingsZero(s config.ClientSettings) bool {
 		!s.SoftRequirePolicyAction && !s.IgnoreUserToolPathHints &&
 		!s.ToolTrailEnabled && !s.ToolTrailInject && !s.OverrideDefaults &&
 		len(s.StickyFlags) == 0 && len(s.Messages) == 0 &&
-		len(s.OutputRequest) == 0 && len(s.Rules) == 0 && len(s.TenantRules) == 0
+		len(s.OutputRequest) == 0 && len(s.Rules) == 0 && len(s.TenantRules) == 0 &&
+		s.InsightOutput == nil
 }
 
 func fillTurnSettings(in config.ClientSettings) config.ClientSettings {

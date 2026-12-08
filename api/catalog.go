@@ -9,11 +9,11 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/koten-ai/zeus_client_golang/adapters/catalogfs"
-	"github.com/koten-ai/zeus_client_golang/application"
-	"github.com/koten-ai/zeus_client_golang/config"
-	"github.com/koten-ai/zeus_client_golang/domain"
-	"github.com/koten-ai/zeus_client_golang/ports"
+	"github.com/Koten-ai-org/zeus_client_golang/adapters/catalogfs"
+	"github.com/Koten-ai-org/zeus_client_golang/application"
+	"github.com/Koten-ai-org/zeus_client_golang/config"
+	"github.com/Koten-ai-org/zeus_client_golang/domain"
+	"github.com/Koten-ai-org/zeus_client_golang/ports"
 )
 
 const catalogAPIComponent = "api.catalog"
@@ -148,6 +148,20 @@ func (c *CatalogAPI) key(params LoadParams) ports.CatalogKey {
 		Scope:  t.Scope,
 		BaseID: params.BaseID,
 	}
+}
+
+// BundledDir is CatalogOptions.BundledDir, otherwise a filesystem store's bundled dir.
+func (c *CatalogAPI) BundledDir() string {
+	if c == nil {
+		return ""
+	}
+	if c.opts.BundledDir != "" {
+		return c.opts.BundledDir
+	}
+	if s, ok := c.opts.Store.(*catalogfs.Store); ok && s != nil {
+		return s.BundledDir
+	}
+	return ""
 }
 
 func (c *CatalogAPI) dirs() (userDir, bundled string) {

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/koten-ai/zeus_client_golang/config"
-	"github.com/koten-ai/zeus_client_golang/domain"
+	"github.com/Koten-ai-org/zeus_client_golang/config"
+	"github.com/Koten-ai-org/zeus_client_golang/domain"
 )
 
 func catalogWithBrief() map[string]any {
@@ -308,6 +308,30 @@ func TestMockCatalogNoBriefIsNoop(t *testing.T) {
 	out := ApplyBagBInject(chat, mustPrepare(t, map[string]any{"company_context": "Brand"}))
 	if domain.ComputeContractHash(out) != h0 {
 		t.Fatal("hash")
+	}
+}
+
+func TestPrepareSettingsDoesNotValidateInsightOutput(t *testing.T) {
+	doc := map[string]any{
+		"_format": "zeus.insight_output.v1",
+		"items": map[string]any{
+			"items": map[string]any{
+				"fields": map[string]any{
+					"abv": map[string]any{"type": "number"},
+				},
+			},
+		},
+	}
+	s, _, err := PrepareSettings(config.ClientSettings{InsightOutput: doc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.AIProcessResult {
+		t.Fatal("ai_process_result")
+	}
+	fields := s.InsightOutput["items"].(map[string]any)["items"].(map[string]any)["fields"].(map[string]any)
+	if fields["abv"].(map[string]any)["type"] != "number" {
+		t.Fatal("document changed")
 	}
 }
 

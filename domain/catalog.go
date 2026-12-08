@@ -247,6 +247,62 @@ func ResolveCatalogPath(opts CatalogResolveOpts) (string, bool) {
 	return "", false
 }
 
+// InsightResolveOpts is fail-closed insight schema discovery.
+// No min/ directory, no sibling-scope walk, no stamp.
+type InsightResolveOpts struct {
+	Mode       string
+	Bucket     string
+	Scope      string
+	UserDir    string
+	BundledDir string
+}
+
+func insightOutputFilenames(mode string) []string {
+	names := make([]string, 0, 2)
+	m := strings.TrimSpace(mode)
+	if isSinglePathComponent(m) && !strings.Contains(m, "..") {
+		names = append(names, "insight_output_"+m+".json")
+	}
+	names = append(names, "insight_output.json")
+	out := make([]string, 0, len(names))
+	seen := map[string]struct{}{}
+	for _, name := range names {
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	return out
+}
+
+// ResolveInsightOutputPath returns the first existing insight schema.
+// Order: scope dir, user root, bundled. Inside a directory the mode-specific
+// file beats insight_output.json. A missing file is ("", false). The caller
+// validates that one path and does not continue after a bad document.
+func ResolveInsightOutputPath(opts InsightResolveOpts) (string, bool) {
+	names := insightOutputFilenames(opts.Mode)
+	var locations []string
+	if opts.UserDir != "" {
+		if opts.Bucket != "" && opts.Scope != "" {
+			locations = append(locations, filepath.Join(opts.UserDir, ScopeChatRequestsSubdir(opts.Bucket, opts.Scope)))
+		}
+		locations = append(locations, opts.UserDir)
+	}
+	if opts.BundledDir != "" {
+		locations = append(locations, opts.BundledDir)
+	}
+	for _, loc := range locations {
+		for _, name := range names {
+			p := filepath.Join(loc, name)
+			if isRegularFile(p) {
+				return p, true
+			}
+		}
+	}
+	return "", false
+}
+
 // ExtractScopeBrief pulls the live ## SCOPE BRIEF suffix.
 func ExtractScopeBrief(chatReq map[string]any) string {
 	if chatReq == nil {

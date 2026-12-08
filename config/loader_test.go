@@ -12,7 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/koten-ai/zeus_client_golang/domain"
+	"github.com/Koten-ai-org/zeus_client_golang/domain"
 )
 
 func writeJSON(t *testing.T, v any) string {
@@ -480,6 +480,74 @@ func TestConcurrentLoadAndPublicDict(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestInsightOutputLoadedRawAndFlagStaysFalse(t *testing.T) {
+	if Default().Settings.AIProcessResult || Default().Settings.InsightOutput != nil {
+		t.Fatal("package default")
+	}
+	doc := map[string]any{
+		"_format": "zeus.insight_output.v1",
+		"id":      "from-file",
+		"text":    map[string]any{"type": "string", "description": "operator-secret-phrase"},
+		"items": map[string]any{
+			"type":        "array",
+			"description": "Rows.",
+			"items": map[string]any{
+				"type": "object",
+				"fields": map[string]any{
+					"abv": map[string]any{"type": "number"},
+				},
+			},
+		},
+	}
+	cfg, err := FromMapping(map[string]any{
+		"settings": map[string]any{"insight_output": doc},
+	}, "development")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Settings.AIProcessResult {
+		t.Fatal("ai_process_result")
+	}
+	if cfg.Settings.InsightOutput["id"] != "from-file" {
+		t.Fatalf("id %#v", cfg.Settings.InsightOutput)
+	}
+	fields := cfg.Settings.InsightOutput["items"].(map[string]any)["items"].(map[string]any)["fields"].(map[string]any)
+	if fields["abv"].(map[string]any)["type"] != "number" {
+		t.Fatal("type-only field was not stored raw")
+	}
+	pub := cfg.ToPublicDict()
+	settings := pub["settings"].(map[string]any)
+	if settings["has_insight_output"] != true {
+		t.Fatal("has_insight_output")
+	}
+	blob, err := json.Marshal(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(blob), "operator-secret-phrase") || strings.Contains(string(blob), "from-file") {
+		t.Fatal("document leaked into public dict")
+	}
+	if Default().ToPublicDict()["settings"].(map[string]any)["has_insight_output"] != false {
+		t.Fatal("default has_insight_output")
+	}
+	snap := cfg.Snapshot()
+	snap.Settings.InsightOutput["id"] = "changed"
+	if cfg.Settings.InsightOutput["id"] != "from-file" {
+		t.Fatal("snapshot aliases insight_output")
+	}
+	base := cfg.Settings
+	over := ClientSettings{}
+	got := OverlaySettings(base, over)
+	if got.InsightOutput["id"] != "from-file" {
+		t.Fatal("nil overlay must inherit")
+	}
+	over.InsightOutput = map[string]any{}
+	got = OverlaySettings(base, over)
+	if got.InsightOutput == nil || len(got.InsightOutput) != 0 {
+		t.Fatal("empty map must not inherit")
+	}
 }
 
 func TestInvalidAuthMode(t *testing.T) {

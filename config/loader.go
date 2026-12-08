@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/koten-ai/zeus_client_golang/domain"
+	"github.com/Koten-ai-org/zeus_client_golang/domain"
 )
 
 // FromMapping builds RuntimeConfig from a plain mapping (file JSON shape) and applies profile.
@@ -204,6 +204,9 @@ func parseClientSettings(settings map[string]any, def ClientSettings) ClientSett
 	}
 	if or := asMap(settings["output_request"]); settings["output_request"] != nil && isMap(settings["output_request"]) {
 		out.OutputRequest = copyAnyMap(or)
+	}
+	if settings["insight_output"] != nil && isMap(settings["insight_output"]) {
+		out.InsightOutput = copyAnyMap(asMap(settings["insight_output"]))
 	}
 	out.Rules = asRulesMap(settings["rules"])
 	out.TenantRules = asRulesMap(settings["tenant_rules"])

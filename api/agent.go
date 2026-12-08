@@ -5,12 +5,12 @@ package api
 import (
 	"context"
 
-	"github.com/koten-ai/zeus_client_golang/application"
-	"github.com/koten-ai/zeus_client_golang/config"
-	"github.com/koten-ai/zeus_client_golang/domain"
-	"github.com/koten-ai/zeus_client_golang/domain/journal"
-	"github.com/koten-ai/zeus_client_golang/observability"
-	"github.com/koten-ai/zeus_client_golang/ports"
+	"github.com/Koten-ai-org/zeus_client_golang/application"
+	"github.com/Koten-ai-org/zeus_client_golang/config"
+	"github.com/Koten-ai-org/zeus_client_golang/domain"
+	"github.com/Koten-ai-org/zeus_client_golang/domain/journal"
+	"github.com/Koten-ai-org/zeus_client_golang/observability"
+	"github.com/Koten-ai-org/zeus_client_golang/ports"
 )
 
 const agentAPIComponent = "api.agent"
@@ -93,6 +93,7 @@ type RunTurnParams struct {
 	LLM            ports.LlmPort
 	Zeus           ports.ZeusPort
 	Rewind         *bool
+	InsightOutput  map[string]any
 }
 
 // RunTurn is agent.run — one sequential Mode 1 turn.
@@ -184,6 +185,7 @@ func (a *AgentAPI) RunTurn(ctx context.Context, message string, params RunTurnPa
 		ChatID:         params.ChatID,
 		Model:          model,
 		EnableSessions: sessionsOn,
+		InsightOutput:  params.InsightOutput,
 	}
 	result := application.RunAgentTurn(ctx, req, application.RunAgentTurnOpts{
 		LLM:              llm,
@@ -202,6 +204,8 @@ func (a *AgentAPI) RunTurn(ctx context.Context, message string, params RunTurnPa
 		Log:              a.opts.Log,
 		ContextWindow:    a.opts.Config.LLM.ContextWindowTokens,
 		ContextSoftLimit: a.opts.Config.LLM.ContextSoftLimit,
+		ChatRequestsDir:  a.opts.Config.ChatRequestsDir,
+		BundledDir:       a.catalogHandle().BundledDir(),
 	})
 	if m := a.opts.Metrics; m != nil {
 		mode := cs.Mode

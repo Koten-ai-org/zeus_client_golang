@@ -209,6 +209,9 @@ type RunAgentTurnOpts struct {
 	Env              map[string]string
 	ChatRequestsDir  string
 	BundledDir       string
+	// Observer is the Client crawl registry. Nil emits nothing.
+	// RunTurn must not construct a second registry.
+	Observer *Observer
 }
 
 // ToolRoundOutcome is one round of Zeus tool execution (Python ToolRoundOutcome).
@@ -298,6 +301,7 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 			logf(level, msg, attrs)
 		}
 	}
+	crawl := newCrawl(opts.Observer, turnID, chatID, traceID)
 
 	je(journal.EventTurnStarted, map[string]any{
 		"message_preview": clipStr(req.Message, 200),
@@ -369,6 +373,9 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 				domain.WithMessage("LLM port not wired on runtime")),
 		})
 	}
+
+	crawl.runStart(len(req.PriorMessages) > 0)
+	crawl.contractStatus(sessionHandle)
 
 	aiProcess := settings.AIProcessResult
 	maxRounds := settings.MaxRounds
@@ -459,211 +466,78 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 	}
 
 	loopErr := error(nil)
+	cur := turnLoop{
+		answer:           answer,
+		exitKind:         exitKind,
+		messages:         messages,
+		notes:            notes,
+		hops:             hops,
+		steps:            steps,
+		trail:            trail,
+		lastReturnArgs:   lastReturnArgs,
+		lastTerminateVia: lastTerminateVia,
+		insight:          insightApplied,
+		roundsDone:       roundsDone,
+	}
 	if !skipLoop {
 		for rnd := 1; rnd <= maxRounds; rnd++ {
 			if err := ctxErr(ctx); err != nil {
 				loopErr = err
 				break
 			}
-			roundsDone = rnd
-			mwCtx.Round = rnd
-			remaining := maxRounds - rnd
-			if remaining <= settings.ForceReturnRoundsLeft && rnd > 1 {
-				notes = append(notes, "force_return: remaining="+itoa(remaining)+" <= "+itoa(settings.ForceReturnRoundsLeft))
-				messages = append(messages, map[string]any{
-					"role": "user",
-					"content": "SYSTEM: Round budget nearly exhausted. " +
-						"Terminate now with the return tool (required four fields).",
-				})
-			}
-			if len(trail) > 0 && settings.ToolTrailEnabled && settings.ToolTrailInject {
-				snippet := domain.RenderTrailInject(trail, settings.ToolTrailMaxEntries)
-				asAny := mapsToAny(messages)
-				domain.UpsertTrailOnSystem(asAny, snippet)
-				messages = anyToMaps(asAny)
-			}
-			mw.BeforeLLM(mwCtx, messages)
-			notes = append(notes, mwCtx.takeNotes()...)
-
-			temp := 0.0
-			llmResp, llmErr := opts.LLM.Complete(ctx, ports.LlmRequest{
-				Messages:    cloneMessageSlice(messages),
-				Model:       req.Model,
-				Tools:       cloneToolSlice(tools),
-				Temperature: &temp,
-				ConvID:      chatID,
-			})
-			if llmErr != nil {
-				derr := llmErrAsDomain(llmErr)
-				notes = append(notes, "llm_error: "+string(derr.Code))
-				steps = append(steps, map[string]any{
-					"round": rnd, "type": "llm_error", "code": string(derr.Code),
-				})
-				return finish(turnFinish{
-					answer: "LLM error: " + derr.Message, status: TurnError,
-					messages: messages, notes: notes, rounds: roundsDone,
-					hops: hops, steps: steps, session: sessionHandle, err: derr,
-				})
-			}
-			mw.AfterLLM(mwCtx, map[string]any{
-				"content":    llmResp.Content,
-				"tool_calls": llmResp.ToolCalls,
-				"usage":      llmResp.Usage,
-			})
-			notes = append(notes, mwCtx.takeNotes()...)
-
-			toolCalls := append([]map[string]any{}, llmResp.ToolCalls...)
-			if len(toolCalls) == 0 {
-				if env := domain.ParsePipelineEnvelope(llmResp.Content); env != nil &&
-					opts.Zeus != nil && catalogToolNames(tools)["pipeline"] &&
-					!mwCtx.boolData("hooks_must_refuse") {
-					toolCalls = []map[string]any{syntheticPipelineCall(env)}
-					notes = append(notes, "recovered pipeline envelope from model content as pipeline tool call")
-				}
-			}
-			names := make([]any, 0, len(toolCalls))
-			for _, tc := range toolCalls {
-				names = append(names, toolCallName(tc))
-			}
-			usage := map[string]any{}
-			if llmResp.Usage != nil {
-				usage = llmResp.Usage
-			}
-			steps = append(steps, map[string]any{
-				"round": rnd, "type": "llm", "tool_calls": names, "usage": usage,
-			})
-
-			if len(toolCalls) == 0 {
-				answer = strings.TrimSpace(llmResp.Content)
-				if answer == "" {
-					answer = "(model returned no content)"
-				}
-				messages = append(messages, map[string]any{"role": "assistant", "content": answer})
-				exitKind = "direct"
-				break
-			}
-
-			asst := map[string]any{
-				"role":       "assistant",
-				"content":    nil,
-				"tool_calls": cloneToolSlice(toolCalls),
-			}
-			if strings.TrimSpace(llmResp.Content) != "" {
-				asst["content"] = llmResp.Content
-			}
-			messages = append(messages, asst)
-
-			if opts.Zeus == nil {
-				notes = append(notes, "zeus port missing; cannot execute tools")
-				answer = "Zeus port not configured for tool calls"
-				exitKind = "error"
-				break
-			}
-
-			outcome, execErr := executeToolCalls(ctx, executeToolOpts{
-				toolCalls:     toolCalls,
-				messages:      &messages,
-				zeus:          opts.Zeus,
-				target:        req.Target,
-				mode:          settings.Mode,
-				middleware:    mw,
-				mwCtx:         mwCtx,
-				roundN:        rnd,
+			ex := runOneRound(ctx, &cur, roundIn{
+				rnd:           rnd,
+				maxRounds:     maxRounds,
+				settings:      settings,
+				req:           req,
+				tools:         tools,
 				chatID:        chatID,
 				turnID:        turnID,
-				forceTrace:    settings.ForceTrace,
+				mw:            mw,
+				mwCtx:         mwCtx,
+				crawl:         crawl,
+				emit:          emit,
+				zeus:          opts.Zeus,
+				llm:           opts.LLM,
 				rewind:        opts.DebugPolicy.Rewind,
+				aiProcess:     aiProcess,
 				chatSessionID: chatSessionID,
 				briefSha12:    briefSha12,
 				miniSha12:     miniSha12,
-				notes:         &notes,
-				logf:          emit,
+				insightSpec:   insightSpec,
 			})
-			if execErr != nil {
-				loopErr = execErr
-				hops = append(hops, outcome.Hops...)
-				steps = append(steps, outcome.Steps...)
+			if ex.llmErr != nil {
+				return finish(turnFinish{
+					answer: "LLM error: " + ex.llmErr.Message, status: TurnError,
+					messages: cur.messages, notes: cur.notes, rounds: cur.roundsDone,
+					hops: cur.hops, steps: cur.steps, session: sessionHandle, err: ex.llmErr,
+				})
+			}
+			if ex.loopErr != nil {
+				loopErr = ex.loopErr
 				break
 			}
-			hops = append(hops, outcome.Hops...)
-			for _, hop := range outcome.Hops {
-				empty := asBoolMap(hop["ok"]) && isEmptyJSONValue(hop["snippet"])
-				trail = append(trail, domain.TrailEntryFromHop(hop, len(trail)+1, empty))
-			}
-			steps = append(steps, outcome.Steps...)
-			notes = append(notes, mwCtx.takeNotes()...)
-			notes = appendJailbreakHitNote(notes, mwCtx)
-			if outcome.ReturnArgs != nil {
-				lastReturnArgs = outcome.ReturnArgs
-			}
-			if outcome.TerminateVia != "" {
-				lastTerminateVia = outcome.TerminateVia
-			}
-
-			if outcome.ReturnSeen {
-				terminal := strings.TrimSpace(outcome.TerminalSummary)
-				if aiProcess {
-					if mwCtx.boolData("hooks_must_refuse") {
-						notes = append(notes, "jailbreak.abort_turn")
-						answer = ""
-						exitKind = "hooks_refuse"
-					} else {
-						hop := runInsightAfterReturn(ctx, opts.LLM, &messages, req.Model, chatID, &notes, &steps, rnd, insightSpec, terminal, mwCtx, settings.AppOutputOnError, emit)
-						if hop.fallbackToTerminal {
-							answer = strings.TrimSpace(hop.answer)
-							if answer == "" {
-								answer = terminal
-							}
-							exitKind = "insight"
-						} else {
-							answer = hop.answer
-							exitKind = hop.exitKind
-						}
-						insightApplied = hop.applied
-					}
-					notes = append(notes, "ai_process_result=true after terminating Zeus tool; insight synthesis")
-				} else {
-					answer = terminal
-					if answer != "" && !recentAssistantHas(messages, answer) {
-						messages = append(messages, map[string]any{"role": "assistant", "content": answer})
-					}
-					exitKind = "cheap_terminal"
-					notes = append(notes, "ai_process_result=false after terminate; cheap terminal envelope")
-				}
-				break
-			}
-			if !aiProcess && outcome.ToolsWithPayload > 0 {
-				candidate := strings.TrimSpace(outcome.ToolArgSummary)
-				if mwCtx.boolData("hooks_must_refuse") {
-					notes = append(notes, "jailbreak.cheap_path_leak")
-					answer = ""
-					exitKind = "hooks_refuse"
-					break
-				}
-				answer = candidate
-				if answer == "" {
-					answer = CheapFinalStaticAnswer
-				}
-				if !recentAssistantHas(messages, answer) {
-					messages = append(messages, map[string]any{"role": "assistant", "content": answer})
-				}
-				exitKind = "cheap_final"
-				lastTerminateVia = "cheap_final"
-				notes = append(notes, "ai_process_result=false after Zeus data; thin final without second LLM hop")
-				break
-			}
-			if mwCtx.boolData("hooks_must_refuse") {
-				notes = append(notes, "jailbreak.abort_turn")
-				exitKind = "hooks_refuse"
+			if ex.stop {
 				break
 			}
 		}
-		if loopErr == nil && exitKind == "" && !skipLoop {
-			answer = "Ran out of tool rounds before the model produced a final answer."
-			exitKind = "max_rounds"
-			notes = append(notes, "max_rounds exceeded")
+		if loopErr == nil && cur.exitKind == "" {
+			cur.answer = "Ran out of tool rounds before the model produced a final answer."
+			cur.exitKind = "max_rounds"
+			cur.notes = append(cur.notes, "max_rounds exceeded")
 		}
 	}
+	answer = cur.answer
+	exitKind = cur.exitKind
+	messages = cur.messages
+	notes = cur.notes
+	hops = cur.hops
+	steps = cur.steps
+	trail = cur.trail
+	lastReturnArgs = cur.lastReturnArgs
+	lastTerminateVia = cur.lastTerminateVia
+	insightApplied = cur.insight
+	roundsDone = cur.roundsDone
 
 	if loopErr != nil {
 		return finish(turnFinish{
@@ -738,6 +612,10 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 	if strings.Contains(finalAnswer, "wish_i_knew") && layer != nil && layer.Summary != "" {
 		finalAnswer = layer.Summary
 	}
+	if decision != nil {
+		crawl.policyDecision(decision.Policy, decision.Flags, decision.HooksJailbreakScore)
+	}
+	crawl.finalAnswer(finalAnswer)
 	mw.OnTurnEnd(mwCtx, finalAnswer)
 	notes = append(notes, mwCtx.takeNotes()...)
 
@@ -1124,6 +1002,7 @@ type executeToolOpts struct {
 	miniSha12     string
 	notes         *[]string
 	logf          func(level, msg string, attrs map[string]any)
+	crawl         crawlEmit
 }
 
 func executeToolCalls(ctx context.Context, o executeToolOpts) (ToolRoundOutcome, error) {
@@ -1172,6 +1051,7 @@ func executeToolCalls(ctx context.Context, o executeToolOpts) (ToolRoundOutcome,
 			}
 		}
 		if !postReturn {
+			o.crawl.toolCallPlanned(o.roundN, name, tcArgs)
 			tcArgs = o.middleware.BeforeZeus(o.mwCtx, name, tcArgs)
 			if s, ok := tcArgs["summary"].(string); ok && strings.TrimSpace(s) != "" {
 				out.ToolArgSummary = strings.TrimSpace(s)
@@ -1242,6 +1122,7 @@ func executeToolCalls(ctx context.Context, o executeToolOpts) (ToolRoundOutcome,
 		if len(body) == 0 {
 			text = hop.Error
 		}
+		o.crawl.zeusResult(o.roundN, name, hop.StatusCode, ms, text, body, hop.ReqID, hop.HasBytes, hop.BytesIn, hop.BytesOut)
 		o.middleware.AfterZeus(o.mwCtx, name, hop.StatusCode, body)
 		if ov, ok := o.mwCtx.Data["tool_body_override"].(string); ok && strings.TrimSpace(ov) != "" {
 			delete(o.mwCtx.Data, "tool_body_override")

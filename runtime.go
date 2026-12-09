@@ -12,6 +12,7 @@ import (
 	"github.com/Koten-ai-org/zeus_client_golang/adapters/jobshttp"
 	"github.com/Koten-ai-org/zeus_client_golang/adapters/secretsenv"
 	"github.com/Koten-ai-org/zeus_client_golang/api"
+	"github.com/Koten-ai-org/zeus_client_golang/application"
 	"github.com/Koten-ai-org/zeus_client_golang/config"
 	"github.com/Koten-ai-org/zeus_client_golang/domain/journal"
 	"github.com/Koten-ai-org/zeus_client_golang/internal/httpx"
@@ -63,6 +64,7 @@ type runtime struct {
 
 	zeusAPI    *api.ZeusAPI
 	agentAPI   *api.AgentAPI
+	observer   *application.Observer
 	catalogAPI *api.CatalogAPI
 	sessionAPI *api.SessionAPI
 	unitsAPI   *api.UnitsAPI
@@ -149,6 +151,17 @@ func timeoutFromSeconds(seconds float64) time.Duration {
 		return httpx.DefaultTimeout
 	}
 	return time.Duration(seconds * float64(time.Second))
+}
+
+// observerHandle returns the one crawl registry. Caller holds r.mu.
+func (r *runtime) observerHandle() *application.Observer {
+	if r.observer != nil {
+		return r.observer
+	}
+	obs := application.NewObserver()
+	obs.SetLog(logFunc(r.logger))
+	r.observer = obs
+	return r.observer
 }
 
 func (r *runtime) services() Services {

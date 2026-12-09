@@ -17,16 +17,17 @@ const agentAPIComponent = "api.agent"
 
 // AgentOptions constructs AgentAPI (Python AgentAPI.__init__).
 type AgentOptions struct {
-	LLM     ports.LlmPort
-	Zeus    ports.ZeusPort
-	Journal journal.ExecutionJournal
-	IDs     ports.IDFactory
-	Config  config.RuntimeConfig
-	Version string
-	Clock   ports.Clock
-	Catalog ports.CatalogStore
-	Log     func(level, msg string, attrs map[string]any)
-	Metrics observability.MetricsPort
+	LLM      ports.LlmPort
+	Zeus     ports.ZeusPort
+	Journal  journal.ExecutionJournal
+	IDs      ports.IDFactory
+	Config   config.RuntimeConfig
+	Version  string
+	Clock    ports.Clock
+	Catalog  ports.CatalogStore
+	Log      func(level, msg string, attrs map[string]any)
+	Metrics  observability.MetricsPort
+	Observer *application.Observer
 }
 
 // AgentAPI is the Mode 1 agent-plane facade (Python AgentAPI).
@@ -206,6 +207,7 @@ func (a *AgentAPI) RunTurn(ctx context.Context, message string, params RunTurnPa
 		ContextSoftLimit: a.opts.Config.LLM.ContextSoftLimit,
 		ChatRequestsDir:  a.opts.Config.ChatRequestsDir,
 		BundledDir:       a.catalogHandle().BundledDir(),
+		Observer:         a.opts.Observer,
 	})
 	if m := a.opts.Metrics; m != nil {
 		mode := cs.Mode

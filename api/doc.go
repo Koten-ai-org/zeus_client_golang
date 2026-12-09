@@ -2,6 +2,9 @@
 
 // Package api is the typed facade: Agent, Zeus (data verbs), Catalog, Debug, Session.
 //
+// Crawl registration is Client.Observer (On / OnAny before Agent.RunTurn).
+// It is not a journal stream. Changing arguments or the tool body stays on middleware.
+//
 // ZCG-11 lands stub ZeusAPI / AgentAPI handles that hold the Client. ZCG-15
 // lands CatalogAPI (mock load, extract stamp, public mini_schema). ZCG-13
 // fills ZeusAPI Call / Search / Find / Get / Project + SearchSuggest. ZCG-19

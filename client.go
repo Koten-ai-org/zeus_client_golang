@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/Koten-ai-org/zeus_client_golang/api"
+	"github.com/Koten-ai-org/zeus_client_golang/application"
 	"github.com/Koten-ai-org/zeus_client_golang/config"
 	"github.com/Koten-ai-org/zeus_client_golang/domain"
 	"github.com/Koten-ai-org/zeus_client_golang/domain/journal"
@@ -223,6 +224,20 @@ func (c *Client) BindJobs(j ports.Jobs) error {
 	return nil
 }
 
+// Observer is the read-only crawl registry for this Client.
+// Register On / OnAny before Agent().RunTurn. Two calls return the same pointer.
+// Handlers cannot change tool arguments or the tool body — that stays on middleware.
+// The journal is not a live callback stream. Direct Zeus() does not emit these events.
+func (c *Client) Observer() *application.Observer {
+	if c == nil || c.rt == nil {
+		return nil
+	}
+	r := c.rt
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.observerHandle()
+}
+
 // Agent is the Mode 1 agent-plane facade (ZCG-24 run_turn).
 func (c *Client) Agent() *api.AgentAPI {
 	if c == nil || c.rt == nil {
@@ -235,16 +250,17 @@ func (c *Client) Agent() *api.AgentAPI {
 		return r.agentAPI
 	}
 	r.agentAPI = api.NewAgentAPIWith(c, api.AgentOptions{
-		LLM:     r.llm,
-		Zeus:    r.zeus,
-		Journal: r.journal,
-		IDs:     r.ids,
-		Config:  r.cfg,
-		Version: Version,
-		Clock:   r.clock,
-		Catalog: r.catalog,
-		Log:     logFunc(r.logger),
-		Metrics: r.metrics,
+		LLM:      r.llm,
+		Zeus:     r.zeus,
+		Journal:  r.journal,
+		IDs:      r.ids,
+		Config:   r.cfg,
+		Version:  Version,
+		Clock:    r.clock,
+		Catalog:  r.catalog,
+		Log:      logFunc(r.logger),
+		Metrics:  r.metrics,
+		Observer: r.observerHandle(),
 	})
 	return r.agentAPI
 }

@@ -4,6 +4,7 @@ package application
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/Koten-ai-org/zeus_client_golang/domain"
@@ -165,4 +166,124 @@ func copyObserverValue(v any) any {
 	default:
 		return v
 	}
+}
+
+// crawlEmit is the one crawl emitter for a turn. It attaches ctx and
+// builds each payload. A nil Observer emits nothing.
+type crawlEmit struct {
+	obs *Observer
+	ctx map[string]any
+}
+
+func newCrawl(obs *Observer, turnID, chatID, traceID string) crawlEmit {
+	return crawlEmit{
+		obs: obs,
+		ctx: map[string]any{
+			"turn.id":  turnID,
+			"chat.id":  chatID,
+			"trace_id": traceID,
+		},
+	}
+}
+
+func (c crawlEmit) emit(event string, data map[string]any) {
+	if c.obs == nil {
+		return
+	}
+	if data == nil {
+		data = map[string]any{}
+	}
+	data["ctx"] = c.ctx
+	c.obs.Observe(event, data)
+}
+
+func (c crawlEmit) runStart(hasPrior bool) {
+	c.emit(EventRunStart, map[string]any{"has_prior_turns": hasPrior})
+}
+
+func (c crawlEmit) contractStatus(h *domain.SessionHandle) {
+	data := map[string]any{}
+	if h != nil {
+		if id := strings.TrimSpace(h.ContractID); id != "" {
+			data["contract_id"] = id
+		}
+		if st := strings.TrimSpace(h.ContractStatus); st != "" {
+			data["status"] = st
+		}
+	}
+	c.emit(EventContractStatus, data)
+}
+
+func (c crawlEmit) roundStart(round int) {
+	c.emit(EventRoundStart, map[string]any{"round": round})
+}
+
+func (c crawlEmit) roundEnd(round int, answerReady bool) {
+	c.emit(EventRoundEnd, map[string]any{
+		"round":        round,
+		"answer_ready": answerReady,
+	})
+}
+
+func (c crawlEmit) aiResponse(round int, usage map[string]any, toolCalls int) {
+	data := map[string]any{
+		"round": round,
+		"response": map[string]any{
+			"tool_calls": toolCalls,
+		},
+	}
+	if usage != nil {
+		if v, ok := usage["prompt_tokens"]; ok && v != nil {
+			data["tokens.input"] = tokenAsInt(v)
+		}
+		if v, ok := usage["completion_tokens"]; ok && v != nil {
+			data["tokens.output"] = tokenAsInt(v)
+		}
+	}
+	c.emit(EventAIResponse, data)
+}
+
+func (c crawlEmit) toolCallPlanned(round int, name string, args map[string]any) {
+	if args == nil {
+		args = map[string]any{}
+	}
+	c.emit(EventToolCallPlanned, map[string]any{
+		"round": round,
+		"name":  name,
+		"args":  args,
+	})
+}
+
+func (c crawlEmit) zeusResult(round int, name string, status, durationMS int, resultText string, resultJSON map[string]any, reqID string, hasBytes bool, bytesIn, bytesOut int) {
+	if resultJSON == nil {
+		resultJSON = map[string]any{}
+	}
+	data := map[string]any{
+		"round":       round,
+		"name":        name,
+		"status":      status,
+		"duration_ms": durationMS,
+		"result_text": resultText,
+		"result_json": resultJSON,
+	}
+	if reqID != "" {
+		data["req_id"] = reqID
+	}
+	if hasBytes {
+		data["bytes.in"] = bytesIn
+		data["bytes.out"] = bytesOut
+	}
+	c.emit(EventZeusResult, data)
+}
+
+func (c crawlEmit) policyDecision(policy string, flags map[string]bool, score float64) {
+	c.emit(EventPolicyDecision, map[string]any{
+		"policy":                policy,
+		"flags":                 flags,
+		"hooks_jailbreak_score": score,
+	})
+}
+
+func (c crawlEmit) finalAnswer(answer string) {
+	c.emit(EventFinalAnswer, map[string]any{"answer": answer})
 }

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 
-// Package api is the typed facade: Agent, Zeus (data verbs), Catalog, Debug, Session, Observer.
+// Package api is the typed facade: Agent, Zeus (data verbs), Catalog, Debug, Session.
 //
-// Observer is the Client crawl registry (On / OnAny before Agent.RunTurn).
+// Crawl registration is Client.Observer (On / OnAny before Agent.RunTurn).
 // It is not a journal stream. Changing arguments or the tool body stays on middleware.
 //
 // ZCG-11 lands stub ZeusAPI / AgentAPI handles that hold the Client. ZCG-15

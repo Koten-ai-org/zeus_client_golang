@@ -91,6 +91,9 @@ const (
 	// "policy forced refuse"). Error codes follow Python.
 	CodePolicyRefuse Code = "070002"
 
+	// 08 observer. Isolated from the turn (not a turn failure).
+	CodeObserverHandlerError Code = "080001"
+
 	// 09 Layer A
 	CodeLayerAValidateFailed Code = "090001"
 
@@ -193,6 +196,7 @@ var codeCatalog = []codeInfo{
 	{CodeZeusPipelineNotOnDirect, "zeus pipeline not on direct surface", false, "zeus_http"},
 
 	{CodePolicyRefuse, "policy forced refuse", false, "policy"},
+	{CodeObserverHandlerError, "observer handler panic/error", false, "observer"},
 	{CodeLayerAValidateFailed, "layer A validation failed", false, "layer_a"},
 
 	{CodeAuthFailed, "auth failed", false, "auth"},

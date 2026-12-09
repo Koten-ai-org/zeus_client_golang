@@ -209,6 +209,9 @@ type RunAgentTurnOpts struct {
 	Env              map[string]string
 	ChatRequestsDir  string
 	BundledDir       string
+	// Observer is the Client crawl registry. Nil emits nothing.
+	// RunTurn must not construct a second registry.
+	Observer *Observer
 }
 
 // ToolRoundOutcome is one round of Zeus tool execution (Python ToolRoundOutcome).
@@ -298,6 +301,21 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 			logf(level, msg, attrs)
 		}
 	}
+	observe := func(event string, data map[string]any) {
+		if opts.Observer == nil {
+			return
+		}
+		payload := make(map[string]any, len(data)+1)
+		for k, v := range data {
+			payload[k] = v
+		}
+		payload["ctx"] = map[string]any{
+			"turn.id":  turnID,
+			"chat.id":  chatID,
+			"trace_id": traceID,
+		}
+		opts.Observer.Observe(event, payload)
+	}
 
 	je(journal.EventTurnStarted, map[string]any{
 		"message_preview": clipStr(req.Message, 200),
@@ -369,6 +387,11 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 				domain.WithMessage("LLM port not wired on runtime")),
 		})
 	}
+
+	observe(EventRunStart, map[string]any{
+		"has_prior_turns": len(req.PriorMessages) > 0,
+	})
+	observe(EventContractStatus, contractStatusData(sessionHandle))
 
 	aiProcess := settings.AIProcessResult
 	maxRounds := settings.MaxRounds
@@ -467,6 +490,18 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 			}
 			roundsDone = rnd
 			mwCtx.Round = rnd
+			observe(EventRoundStart, map[string]any{"round": rnd})
+			roundClosed := false
+			closeRound := func(answerReady bool) {
+				if roundClosed {
+					return
+				}
+				roundClosed = true
+				observe(EventRoundEnd, map[string]any{
+					"round":        rnd,
+					"answer_ready": answerReady,
+				})
+			}
 			remaining := maxRounds - rnd
 			if remaining <= settings.ForceReturnRoundsLeft && rnd > 1 {
 				notes = append(notes, "force_return: remaining="+itoa(remaining)+" <= "+itoa(settings.ForceReturnRoundsLeft))
@@ -499,6 +534,8 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 				steps = append(steps, map[string]any{
 					"round": rnd, "type": "llm_error", "code": string(derr.Code),
 				})
+				// Round started; a failed Complete is not an ai_response.
+				closeRound(false)
 				return finish(turnFinish{
 					answer: "LLM error: " + derr.Message, status: TurnError,
 					messages: messages, notes: notes, rounds: roundsDone,
@@ -532,6 +569,7 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 			steps = append(steps, map[string]any{
 				"round": rnd, "type": "llm", "tool_calls": names, "usage": usage,
 			})
+			observe(EventAIResponse, aiResponseData(rnd, llmResp.Usage, len(toolCalls)))
 
 			if len(toolCalls) == 0 {
 				answer = strings.TrimSpace(llmResp.Content)
@@ -540,6 +578,7 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 				}
 				messages = append(messages, map[string]any{"role": "assistant", "content": answer})
 				exitKind = "direct"
+				closeRound(true)
 				break
 			}
 
@@ -557,6 +596,7 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 				notes = append(notes, "zeus port missing; cannot execute tools")
 				answer = "Zeus port not configured for tool calls"
 				exitKind = "error"
+				closeRound(true)
 				break
 			}
 
@@ -578,11 +618,13 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 				miniSha12:     miniSha12,
 				notes:         &notes,
 				logf:          emit,
+				observe:       observe,
 			})
 			if execErr != nil {
 				loopErr = execErr
 				hops = append(hops, outcome.Hops...)
 				steps = append(steps, outcome.Steps...)
+				closeRound(false)
 				break
 			}
 			hops = append(hops, outcome.Hops...)
@@ -630,6 +672,7 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 					exitKind = "cheap_terminal"
 					notes = append(notes, "ai_process_result=false after terminate; cheap terminal envelope")
 				}
+				closeRound(true)
 				break
 			}
 			if !aiProcess && outcome.ToolsWithPayload > 0 {
@@ -638,6 +681,7 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 					notes = append(notes, "jailbreak.cheap_path_leak")
 					answer = ""
 					exitKind = "hooks_refuse"
+					closeRound(true)
 					break
 				}
 				answer = candidate
@@ -650,13 +694,16 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 				exitKind = "cheap_final"
 				lastTerminateVia = "cheap_final"
 				notes = append(notes, "ai_process_result=false after Zeus data; thin final without second LLM hop")
+				closeRound(true)
 				break
 			}
 			if mwCtx.boolData("hooks_must_refuse") {
 				notes = append(notes, "jailbreak.abort_turn")
 				exitKind = "hooks_refuse"
+				closeRound(true)
 				break
 			}
+			closeRound(false)
 		}
 		if loopErr == nil && exitKind == "" && !skipLoop {
 			answer = "Ran out of tool rounds before the model produced a final answer."
@@ -738,6 +785,14 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 	if strings.Contains(finalAnswer, "wish_i_knew") && layer != nil && layer.Summary != "" {
 		finalAnswer = layer.Summary
 	}
+	if decision != nil {
+		observe(EventPolicyDecision, map[string]any{
+			"policy":                decision.Policy,
+			"flags":                 copyBoolMap(decision.Flags),
+			"hooks_jailbreak_score": decision.HooksJailbreakScore,
+		})
+	}
+	observe(EventFinalAnswer, map[string]any{"answer": finalAnswer})
 	mw.OnTurnEnd(mwCtx, finalAnswer)
 	notes = append(notes, mwCtx.takeNotes()...)
 
@@ -1124,6 +1179,7 @@ type executeToolOpts struct {
 	miniSha12     string
 	notes         *[]string
 	logf          func(level, msg string, attrs map[string]any)
+	observe       func(event string, data map[string]any)
 }
 
 func executeToolCalls(ctx context.Context, o executeToolOpts) (ToolRoundOutcome, error) {
@@ -1172,6 +1228,17 @@ func executeToolCalls(ctx context.Context, o executeToolOpts) (ToolRoundOutcome,
 			}
 		}
 		if !postReturn {
+			if o.observe != nil {
+				planned := cloneAnyMap(tcArgs)
+				if planned == nil {
+					planned = map[string]any{}
+				}
+				o.observe(EventToolCallPlanned, map[string]any{
+					"round": o.roundN,
+					"name":  name,
+					"args":  planned,
+				})
+			}
 			tcArgs = o.middleware.BeforeZeus(o.mwCtx, name, tcArgs)
 			if s, ok := tcArgs["summary"].(string); ok && strings.TrimSpace(s) != "" {
 				out.ToolArgSummary = strings.TrimSpace(s)
@@ -1241,6 +1308,28 @@ func executeToolCalls(ctx context.Context, o executeToolOpts) (ToolRoundOutcome,
 		text := mustJSON(body)
 		if len(body) == 0 {
 			text = hop.Error
+		}
+		if o.observe != nil {
+			resultJSON := cloneAnyMap(body)
+			if resultJSON == nil {
+				resultJSON = map[string]any{}
+			}
+			payload := map[string]any{
+				"round":       o.roundN,
+				"name":        name,
+				"status":      hop.StatusCode,
+				"duration_ms": ms,
+				"result_text": text,
+				"result_json": resultJSON,
+			}
+			if hop.ReqID != "" {
+				payload["req_id"] = hop.ReqID
+			}
+			if hop.HasBytes {
+				payload["bytes.in"] = hop.BytesIn
+				payload["bytes.out"] = hop.BytesOut
+			}
+			o.observe(EventZeusResult, payload)
 		}
 		o.middleware.AfterZeus(o.mwCtx, name, hop.StatusCode, body)
 		if ov, ok := o.mwCtx.Data["tool_body_override"].(string); ok && strings.TrimSpace(ov) != "" {
@@ -1804,6 +1893,47 @@ func ctxErrAsDomain(err error) *domain.Error {
 		return domain.New(domain.CodeContextDeadline, agentTurnComponent, domain.WithCause(err))
 	}
 	return nil
+}
+
+func contractStatusData(h *domain.SessionHandle) map[string]any {
+	out := map[string]any{}
+	if h == nil {
+		return out
+	}
+	if id := strings.TrimSpace(h.ContractID); id != "" {
+		out["contract_id"] = id
+	}
+	if st := strings.TrimSpace(h.ContractStatus); st != "" {
+		out["status"] = st
+	}
+	return out
+}
+
+func aiResponseData(round int, usage map[string]any, toolCalls int) map[string]any {
+	out := map[string]any{
+		"round": round,
+		"response": map[string]any{
+			"tool_calls": toolCalls,
+		},
+	}
+	if usage == nil {
+		return out
+	}
+	if v, ok := usage["prompt_tokens"]; ok && v != nil {
+		out["tokens.input"] = tokenAsInt(v)
+	}
+	if v, ok := usage["completion_tokens"]; ok && v != nil {
+		out["tokens.output"] = tokenAsInt(v)
+	}
+	return out
+}
+
+func copyBoolMap(in map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 func mustJSON(v any) string {

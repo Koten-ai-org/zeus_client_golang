@@ -81,6 +81,7 @@ var pythonErrorCodes = []struct {
 	{"ZEUS_PIPELINE_NOT_ON_DIRECT", "060010"},
 	{"LAYER_A_VALIDATE_FAILED", "090001"},
 	{"POLICY_REFUSE", "070002"},
+	{"OBSERVER_HANDLER_ERROR", "080001"},
 	{"AUTH_FAILED", "100001"},
 	{"AUTH_SESSION_UNAVAILABLE", "100002"},
 	{"JOBS_UNAVAILABLE", "130001"},
@@ -163,6 +164,7 @@ func goCodeByPythonName(name string) Code {
 		"ZEUS_PIPELINE_NOT_ON_DIRECT":    CodeZeusPipelineNotOnDirect,
 		"LAYER_A_VALIDATE_FAILED":        CodeLayerAValidateFailed,
 		"POLICY_REFUSE":                  CodePolicyRefuse,
+		"OBSERVER_HANDLER_ERROR":         CodeObserverHandlerError,
 		"AUTH_FAILED":                    CodeAuthFailed,
 		"AUTH_SESSION_UNAVAILABLE":       CodeAuthSessionUnavailable,
 		"JOBS_UNAVAILABLE":               CodeJobsUnavailable,
@@ -370,6 +372,31 @@ func TestRaiseAndCatchByBase(t *testing.T) {
 	}
 	if got.Retryable {
 		t.Fatal("catalog not found is not retryable")
+	}
+}
+
+func TestObserverHandlerErrorCode(t *testing.T) {
+	if CodeObserverHandlerError != "080001" {
+		t.Fatal(CodeObserverHandlerError)
+	}
+	parsed, ok := ParseCode("080001")
+	if !ok || parsed != CodeObserverHandlerError {
+		t.Fatalf("ParseCode(080001)=%q,%v", parsed, ok)
+	}
+	if parsed == CodeUnknown || string(parsed) == string(CodeUnknown) {
+		t.Fatal("080001 treated as 000001")
+	}
+	if PublicMessage(CodeObserverHandlerError) != "observer handler panic/error" {
+		t.Fatal(PublicMessage(CodeObserverHandlerError))
+	}
+	if DefaultRetryable(CodeObserverHandlerError) {
+		t.Fatal("observer handler error is not retryable")
+	}
+	if PublicMessage(Code("080002")) != PublicMessage(CodeUnknown) {
+		t.Fatal("unknown observer code must stay the unknown message")
+	}
+	if _, ok := ParseCode("080002"); ok {
+		t.Fatal("080002 is not a catalogue code")
 	}
 }
 

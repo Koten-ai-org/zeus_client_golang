@@ -89,6 +89,23 @@ Auth → catalog (Bag A) → contract + session → injects (Bag B)
   → commit + traces → audit (Bag D) → envelope
 ```
 
+Crawl is `Observer()` on the client handle. Register `On` / `OnAny` before
+`Agent().RunTurn`. Each handler gets a copy. Changing arguments or the tool
+body stays on middleware. The journal is not a live callback stream. Direct
+`Zeus()` does not emit these events.
+
+```go
+c.Observer().On("zeus_result", func(event string, data map[string]any) error {
+    return nil
+})
+c.Observer().OnAny(func(event string, data map[string]any) error { return nil })
+_, err = c.Agent().RunTurn(ctx, "list beers", api.RunTurnParams{})
+```
+
+Events, when that stage runs: `run_start`, `contract_status`, `round_start`,
+`ai_response`, `tool_call_planned`, `zeus_result`, `round_end`,
+`policy_decision`, `final_answer`.
+
 ## Concurrency (Go is Pattern A)
 
 Python Mode 3 is **Pattern B** (HTTP/SSE to a Go sidecar). This module is

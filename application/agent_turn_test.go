@@ -800,12 +800,30 @@ func TestToolTrailInjectsAfter409(t *testing.T) {
 	if asString(result.ToolTrail[0]["error_class"]) != "contract_mismatch" {
 		t.Fatalf("class %v", result.ToolTrail[0]["error_class"])
 	}
+	sys0 := asString(llm.calls[0].Messages[0]["content"])
 	sys2 := asString(llm.calls[1].Messages[0]["content"])
-	if !strings.Contains(sys2, "ZEUS_TOOL_TRAIL") || !strings.Contains(sys2, "do_not_retry_same_args") {
+	if sys0 != sys2 {
+		t.Fatalf("system changed\n%s\n%s", sys0, sys2)
+	}
+	if strings.Contains(sys2, "ZEUS_TOOL_TRAIL") || strings.Contains(sys2, "req-409") {
 		t.Fatalf("system %s", sys2)
 	}
-	if strings.Contains(sys2, "Authorization") {
-		t.Fatal("secret in trail")
+	hints := 0
+	for _, m := range llm.calls[1].Messages[1:] {
+		content := asString(m["content"])
+		if !strings.Contains(content, "do_not_retry_same_args") {
+			continue
+		}
+		hints++
+		if asString(m["role"]) != "user" {
+			t.Fatalf("role %s", asString(m["role"]))
+		}
+		if strings.Contains(content, "req-409") || strings.Contains(content, "ZEUS_TOOL_TRAIL") {
+			t.Fatalf("model line %s", content)
+		}
+	}
+	if hints != 1 {
+		t.Fatalf("hint messages %d", hints)
 	}
 }
 

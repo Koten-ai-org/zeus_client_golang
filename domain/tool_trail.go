@@ -142,26 +142,24 @@ func RenderTrailInject(entries []map[string]any, maxEntries int) string {
 	return strings.Join(lines, "\n")
 }
 
-// UpsertTrailOnSystem splices trail into the system message (Bag B).
-// Never touches user text.
-func UpsertTrailOnSystem(messages []any, snippet string) {
-	if snippet == "" || len(messages) == 0 {
-		return
+// ModelFacingLine is one hop for the model. req_id stays off this line.
+func ModelFacingLine(entry map[string]any) string {
+	seq := "?"
+	if entry["seq"] != nil {
+		seq = fmt.Sprint(entry["seq"])
 	}
-	sys, ok := messages[0].(map[string]any)
-	if !ok {
-		return
+	l0 := asString(entry["l0"])
+	if l0 == "" {
+		l0 = asString(entry["verb"])
 	}
-	if asString(sys["role"]) != "system" {
-		return
+	if l0 == "" {
+		l0 = "hop"
 	}
-	content := asString(sys["content"])
-	if strings.Contains(content, TrailHeading) {
-		head, _, _ := strings.Cut(content, TrailHeading)
-		sys["content"] = strings.TrimRight(head, trailingWS) + "\n\n" + snippet
-		return
+	status := "fail"
+	if asBool(entry["ok"]) {
+		status = "ok"
 	}
-	sys["content"] = strings.TrimRight(content, trailingWS) + "\n\n" + snippet
+	return fmt.Sprintf("%s. %s %s hint=%s", seq, l0, status, asString(entry["hint"]))
 }
 
 func asBool(v any) bool {

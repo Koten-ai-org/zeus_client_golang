@@ -441,12 +441,6 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 						"Terminate now with the return tool (required four fields).",
 				})
 			}
-			if len(trail) > 0 && settings.ToolTrailEnabled && settings.ToolTrailInject {
-				snippet := domain.RenderTrailInject(trail, settings.ToolTrailMaxEntries)
-				asAny := mapsToAny(messages)
-				domain.UpsertTrailOnSystem(asAny, snippet)
-				messages = anyToMaps(asAny)
-			}
 			mw.BeforeLLM(mwCtx, messages)
 			notes = append(notes, mwCtx.takeNotes()...)
 
@@ -553,6 +547,12 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 			for _, hop := range outcome.Hops {
 				empty := asBoolMap(hop["ok"]) && isEmptyJSONValue(hop["snippet"])
 				trail = append(trail, domain.TrailEntryFromHop(hop, len(trail)+1, empty))
+				if settings.ToolTrailEnabled && settings.ToolTrailInject && len(trail) <= toolTrailCap(settings) {
+					messages = append(messages, map[string]any{
+						"role":    "user",
+						"content": domain.ModelFacingLine(trail[len(trail)-1]),
+					})
+				}
 			}
 			steps = append(steps, outcome.Steps...)
 			notes = append(notes, mwCtx.takeNotes()...)
@@ -1824,20 +1824,9 @@ func mapsFromAny(in []any) []map[string]any {
 	return out
 }
 
-func mapsToAny(in []map[string]any) []any {
-	out := make([]any, len(in))
-	for i, m := range in {
-		out[i] = m
+func toolTrailCap(settings config.ClientSettings) int {
+	if settings.ToolTrailMaxEntries > 0 {
+		return settings.ToolTrailMaxEntries
 	}
-	return out
-}
-
-func anyToMaps(in []any) []map[string]any {
-	out := make([]map[string]any, 0, len(in))
-	for _, v := range in {
-		if m, ok := v.(map[string]any); ok {
-			out = append(out, m)
-		}
-	}
-	return out
+	return 16
 }

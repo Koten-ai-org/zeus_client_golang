@@ -44,33 +44,15 @@ func TestTrailEntryAndRender(t *testing.T) {
 	}
 }
 
-func TestUpsertTrailOnSystemDoesNotTouchUser(t *testing.T) {
-	msgs := []any{
-		map[string]any{"role": "system", "content": "sys\n\n## SCOPE BRIEF\nscope x"},
-		map[string]any{"role": "user", "content": "do not use pipeline"},
+func TestModelFacingLineOmitsReqID(t *testing.T) {
+	entry := TrailEntryFromHop(map[string]any{
+		"ok": false, "status": 409, "verb": "search", "req_id": "req-409",
+	}, 1, false)
+	line := ModelFacingLine(entry)
+	if line != "1. zeus.search fail hint=do_not_retry_same_args" {
+		t.Fatalf("%s", line)
 	}
-	UpsertTrailOnSystem(msgs, RenderTrailInject([]map[string]any{
-		TrailEntryFromHop(map[string]any{"ok": true, "status": 200, "verb": "find", "req_id": "r1"}, 1, false),
-	}, 16))
-	sys := msgs[0].(map[string]any)["content"].(string)
-	user := msgs[1].(map[string]any)["content"].(string)
-	if !strings.Contains(sys, TrailHeading) {
-		t.Fatalf("sys %s", sys)
-	}
-	if user != "do not use pipeline" {
-		t.Fatalf("user mutated: %q", user)
-	}
-	UpsertTrailOnSystem(msgs, RenderTrailInject([]map[string]any{
-		TrailEntryFromHop(map[string]any{"ok": false, "status": 409, "verb": "search", "req_id": "r2"}, 2, false),
-	}, 16))
-	sys2 := msgs[0].(map[string]any)["content"].(string)
-	if strings.Count(sys2, TrailHeading) != 1 {
-		t.Fatalf("trail not replaced: %s", sys2)
-	}
-	if strings.Contains(sys2, "r1") {
-		t.Fatal("old trail")
-	}
-	if !strings.Contains(sys2, "r2") {
-		t.Fatal("new trail")
+	if strings.Contains(line, "req-409") || strings.Contains(line, TrailHeading) {
+		t.Fatalf("model line %s", line)
 	}
 }

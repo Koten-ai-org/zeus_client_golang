@@ -142,6 +142,28 @@ func RenderTrailInject(entries []map[string]any, maxEntries int) string {
 	return strings.Join(lines, "\n")
 }
 
+// ModelFacingLine is one hop for the model. req_id stays off this line
+// so a later round can append it as a user message without rewriting
+// the system prompt (ZCG-47).
+func ModelFacingLine(entry map[string]any) string {
+	seq := "?"
+	if entry["seq"] != nil {
+		seq = fmt.Sprint(entry["seq"])
+	}
+	l0 := asString(entry["l0"])
+	if l0 == "" {
+		l0 = asString(entry["verb"])
+	}
+	if l0 == "" {
+		l0 = "hop"
+	}
+	status := "fail"
+	if asBool(entry["ok"]) {
+		status = "ok"
+	}
+	return fmt.Sprintf("%s. %s %s hint=%s", seq, l0, status, asString(entry["hint"]))
+}
+
 // UpsertTrailOnSystem splices trail into the system message (Bag B).
 // Never touches user text.
 func UpsertTrailOnSystem(messages []any, snippet string) {

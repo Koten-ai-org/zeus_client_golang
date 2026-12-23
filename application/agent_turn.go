@@ -1764,21 +1764,3 @@ func mapsFromAny(in []any) []map[string]any {
 	}
 	return out
 }
-
-func mapsToAny(in []map[string]any) []any {
-	out := make([]any, len(in))
-	for i, m := range in {
-		out[i] = m
-	}
-	return out
-}
-
-func anyToMaps(in []any) []map[string]any {
-	out := make([]map[string]any, 0, len(in))
-	for _, v := range in {
-		if m, ok := v.(map[string]any); ok {
-			out = append(out, m)
-		}
-	}
-	return out
-}

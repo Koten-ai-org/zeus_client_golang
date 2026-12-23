@@ -74,3 +74,17 @@ func TestUpsertTrailOnSystemDoesNotTouchUser(t *testing.T) {
 		t.Fatal("new trail")
 	}
 }
+
+func TestModelFacingLineOmitsReqID(t *testing.T) {
+	entry := TrailEntryFromHop(map[string]any{
+		"ok": false, "status": 409, "verb": "search", "req_id": "req-409",
+	}, 1, false)
+	got := ModelFacingLine(entry)
+	want := "1. zeus.search fail hint=do_not_retry_same_args"
+	if got != want {
+		t.Fatalf("line %q want %q", got, want)
+	}
+	if strings.Contains(got, "req-409") || strings.Contains(got, TrailHeading) {
+		t.Fatalf("model line leaked debug: %s", got)
+	}
+}

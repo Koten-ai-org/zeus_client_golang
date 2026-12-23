@@ -77,12 +77,6 @@ func runOneRound(ctx context.Context, cur *turnLoop, in roundIn) (ex roundExit) 
 				"Terminate now with the return tool (required four fields).",
 		})
 	}
-	if len(cur.trail) > 0 && in.settings.ToolTrailEnabled && in.settings.ToolTrailInject {
-		snippet := domain.RenderTrailInject(cur.trail, in.settings.ToolTrailMaxEntries)
-		asAny := mapsToAny(cur.messages)
-		domain.UpsertTrailOnSystem(asAny, snippet)
-		cur.messages = anyToMaps(asAny)
-	}
 	in.mw.BeforeLLM(in.mwCtx, cur.messages)
 	cur.notes = append(cur.notes, in.mwCtx.takeNotes()...)
 
@@ -194,6 +188,14 @@ func runOneRound(ctx context.Context, cur *turnLoop, in roundIn) (ex roundExit) 
 	for _, hop := range outcome.Hops {
 		empty := asBoolMap(hop["ok"]) && isEmptyJSONValue(hop["snippet"])
 		cur.trail = append(cur.trail, domain.TrailEntryFromHop(hop, len(cur.trail)+1, empty))
+		// ZCG-47: one user line per hop. Do not splice ZEUS_TOOL_TRAIL
+		// onto messages[0]; that changes the system prefix every round.
+		if in.settings.ToolTrailEnabled && in.settings.ToolTrailInject && len(cur.trail) <= toolTrailCap(in.settings) {
+			cur.messages = append(cur.messages, map[string]any{
+				"role":    "user",
+				"content": domain.ModelFacingLine(cur.trail[len(cur.trail)-1]),
+			})
+		}
 	}
 	cur.steps = append(cur.steps, outcome.Steps...)
 	cur.notes = append(cur.notes, in.mwCtx.takeNotes()...)
@@ -271,4 +273,11 @@ func runOneRound(ctx context.Context, cur *turnLoop, in roundIn) (ex roundExit) 
 		return
 	}
 	return
+}
+
+func toolTrailCap(settings config.ClientSettings) int {
+	if settings.ToolTrailMaxEntries > 0 {
+		return settings.ToolTrailMaxEntries
+	}
+	return 16
 }

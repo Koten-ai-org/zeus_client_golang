@@ -5,6 +5,7 @@ package detective
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -127,6 +128,38 @@ func injectSection(sliceText, kind string, includeText bool) map[string]any {
 		if types := parseMiniEntityTypes(text); len(types) > 0 {
 			out["entity_types"] = types
 		}
+	}
+	if includeText {
+		capped, truncated := capSectionText(text, InjectSectionMaxBytes)
+		out["text"] = capped
+		if truncated {
+			out["truncated"] = true
+		}
+	}
+	return out
+}
+
+func sortedRuleIDs(rules map[string]string) []string {
+	ids := make([]string, 0, len(rules))
+	for id := range rules {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func injectRulesSection(sliceText string, rules map[string]string, rulesetID string, includeText bool) map[string]any {
+	text := strings.TrimSpace(sliceText)
+	if text == "" {
+		return map[string]any{"present": false, "chars": 0}
+	}
+	out := map[string]any{
+		"present":    true,
+		"chars":      utf8Len(text),
+		"sha12":      SHA12(text),
+		"preview":    clipRunes(text, previewMax),
+		"ruleset_id": rulesetID,
+		"ids":        sortedRuleIDs(rules),
 	}
 	if includeText {
 		capped, truncated := capSectionText(text, InjectSectionMaxBytes)
@@ -301,7 +334,12 @@ func CatalogFlagsOf(system string, catalog map[string]any) map[string]any {
 }
 
 // InjectForSessionTrace is Hub-shaped zeus_response.inject / public_trace.inject.
-func InjectForSessionTrace(system string, source string, rewind bool) map[string]any {
+// frozen is the pack after PrepareSettings (Rules and RulesetID).
+// rules is a client-tape key beside scope_brief and mini_schema. Rewind text
+// exists only on the detective bag when rewind is on. This repo does not
+// change Hub inject_inspect.go. The key survives on a Zeus tape only if Hub
+// stores unknown inject keys as posted.
+func InjectForSessionTrace(system, source string, rewind bool, frozen domain.FrozenRules) map[string]any {
 	if source == "" {
 		source = "client_llm"
 	}
@@ -311,6 +349,7 @@ func InjectForSessionTrace(system string, source string, rewind bool) map[string
 		"system_chars": utf8Len(sys),
 		"scope_brief":  injectSection(SliceBlock(sys, "brief"), "brief", rewind),
 		"mini_schema":  injectSection(SliceBlock(sys, "mini"), "mini", rewind),
+		"rules":        injectRulesSection(SliceBlock(sys, "rules"), frozen.Rules, frozen.RulesetID, rewind),
 	}
 }
 

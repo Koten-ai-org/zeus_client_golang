@@ -90,6 +90,35 @@ func TestInjectKeepsContractHashStable(t *testing.T) {
 	}
 }
 
+func TestRulesInjectKeepsContractHashAndSliceSHA12(t *testing.T) {
+	chat := catalogWithBrief()
+	before := domain.ComputeContractHash(chat)
+	sys0 := chat["messages"].([]any)[0].(map[string]any)["content"].(string)
+	proof0 := domain.InjectProofBag(sys0, "")
+	settings := mustPrepare(t, map[string]any{
+		"rules": map[string]any{
+			"zeta":  "Prefer zeta.",
+			"alpha": "Prefer alpha.",
+		},
+	})
+	afterDoc := ApplyControlPlaneInject(chat, settings)
+	after := domain.ComputeContractHash(afterDoc)
+	if before != after {
+		t.Fatalf("hash drifted %s → %s", before, after)
+	}
+	content := afterDoc["messages"].([]any)[0].(map[string]any)["content"].(string)
+	if !strings.Contains(content, "## Rules") || !strings.Contains(content, "alpha") {
+		t.Fatalf("rules not spliced\n%s", content)
+	}
+	proof1 := domain.InjectProofBag(content, "")
+	if proof0.BriefSHA12() == "" || proof0.BriefSHA12() != proof1.BriefSHA12() {
+		t.Fatalf("brief sha12 %s → %s", proof0.BriefSHA12(), proof1.BriefSHA12())
+	}
+	if proof0.MiniSHA12() == "" || proof0.MiniSHA12() != proof1.MiniSHA12() {
+		t.Fatalf("mini sha12 %s → %s", proof0.MiniSHA12(), proof1.MiniSHA12())
+	}
+}
+
 func TestInjectNoopWithoutBriefMarker(t *testing.T) {
 	chat := map[string]any{
 		"messages": []any{map[string]any{"role": "system", "content": "plain system only"}},

@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Koten-ai-org/zeus_client_golang/application/detective"
 	"github.com/Koten-ai-org/zeus_client_golang/config"
 	"github.com/Koten-ai-org/zeus_client_golang/domain"
 	"github.com/Koten-ai-org/zeus_client_golang/domain/journal"
@@ -1000,6 +1002,162 @@ func findConformance(t *testing.T, rel string) string {
 	}
 	t.Fatalf("missing conformance file %s", rel)
 	return ""
+}
+
+func TestPublicTraceRewindInjectIncludesFrozenRules(t *testing.T) {
+	rules := map[string]string{
+		"zeta":  "Prefer zeta when the catalog says so.",
+		"alpha": "Prefer alpha when the catalog says so.",
+	}
+	pack, rid, err := domain.FreezeSessionRules(nil, rules, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantIDs := make([]string, 0, len(pack))
+	for id := range pack {
+		wantIDs = append(wantIDs, id)
+	}
+	sort.Strings(wantIDs)
+	rendered := renderedRuleIDs(pack)
+	if len(rendered) != len(wantIDs) {
+		t.Fatalf("render %v want %v", rendered, wantIDs)
+	}
+	for i := range wantIDs {
+		if rendered[i] != wantIDs[i] {
+			t.Fatalf("render %v want %v", rendered, wantIDs)
+		}
+	}
+	catalog := map[string]any{
+		"messages": []any{
+			map[string]any{
+				"role": "system",
+				"content": "You are a helpful agent.\n\n" +
+					"## SCOPE BRIEF\nbucket=beer\n\n" +
+					"## MINI-SCHEMA\nBeer: name\n",
+			},
+		},
+	}
+	const answer = "Fruit beers are in season."
+	run := func(rewind bool) (TurnResult, string) {
+		llm := &scriptedLLM{script: []any{ports.LlmResponse{Content: answer}}}
+		result := RunAgentTurn(context.Background(), TurnRequest{
+			Message:     "what beers are made from fruit?",
+			ChatRequest: catalog,
+			Settings: config.ClientSettings{
+				AIProcessResult: false,
+				Rules:           rules,
+			},
+		}, RunAgentTurnOpts{
+			LLM:         llm,
+			DebugPolicy: config.DebugPolicy{Rewind: rewind},
+		})
+		if len(llm.calls) == 0 || len(llm.calls[0].Messages) == 0 {
+			t.Fatal("llm saw no system prompt")
+		}
+		return result, asString(llm.calls[0].Messages[0]["content"])
+	}
+	off, sysOff := run(false)
+	on, sysOn := run(true)
+	for _, result := range []TurnResult{off, on} {
+		if result.Status != TurnOK {
+			t.Fatalf("status %s err %+v", result.Status, result.Err)
+		}
+		if result.Answer != answer || strings.Contains(result.Answer, "## Rules") {
+			t.Fatalf("answer %q", result.Answer)
+		}
+		if pt := result.Debug.PublicTrace; pt != nil && strings.Contains(asString(pt["answer"]), "## Rules") {
+			t.Fatal("public answer leaked rules")
+		}
+	}
+	offRules := publicRules(t, off)
+	onRules := publicRules(t, on)
+	slice := domain.SliceBlock(sysOff, "rules")
+	if slice == "" || slice != domain.SliceBlock(sysOn, "rules") {
+		t.Fatalf("slice %q", slice)
+	}
+	if strings.Contains(slice, "## Tool path") || strings.Contains(slice, "## Session settings") {
+		t.Fatalf("rules slice bounds %q", slice)
+	}
+	if offRules["ruleset_id"] != rid || onRules["ruleset_id"] != rid {
+		t.Fatalf("ruleset off %v on %v want %s", offRules["ruleset_id"], onRules["ruleset_id"], rid)
+	}
+	if offRules["sha12"] != domain.SHA12(slice) || offRules["chars"] != len([]byte(slice)) {
+		t.Fatalf("slim sha/chars %+v", offRules)
+	}
+	gotIDs := stringIDs(t, offRules["ids"])
+	if len(gotIDs) != len(wantIDs) {
+		t.Fatalf("ids %v want %v", gotIDs, wantIDs)
+	}
+	for i := range wantIDs {
+		if gotIDs[i] != wantIDs[i] || stringIDs(t, onRules["ids"])[i] != wantIDs[i] {
+			t.Fatalf("ids off %v on %v want %v", gotIDs, onRules["ids"], wantIDs)
+		}
+	}
+	if _, ok := offRules["text"]; ok {
+		t.Fatal("rewind off must omit rules text")
+	}
+	text, _ := onRules["text"].(string)
+	if text == "" {
+		t.Fatal("rewind on must include rules text")
+	}
+	const suffix = "\n…[truncated]"
+	if strings.HasSuffix(text, suffix) {
+		if onRules["truncated"] != true {
+			t.Fatal("truncated flag")
+		}
+		body := strings.TrimSuffix(text, suffix)
+		if len([]byte(body)) > detective.InjectSectionMaxBytes {
+			t.Fatalf("over cap %d", len([]byte(body)))
+		}
+	} else if text != slice {
+		t.Fatalf("text %q slice %q", text, slice)
+	}
+	if len([]byte(strings.TrimSuffix(text, suffix))) > detective.InjectSectionMaxBytes {
+		t.Fatal("rewind text is not capped")
+	}
+	if !strings.Contains(text, "(alpha)") || !strings.Contains(text, "(zeta)") {
+		t.Fatalf("capped text missing ids %q", text)
+	}
+}
+
+func publicRules(t *testing.T, result TurnResult) map[string]any {
+	t.Helper()
+	pt := result.Debug.PublicTrace
+	inj, _ := pt["inject"].(map[string]any)
+	rules, _ := inj["rules"].(map[string]any)
+	if rules == nil || rules["present"] != true {
+		t.Fatalf("rules %+v inject %+v", rules, inj)
+	}
+	return rules
+}
+
+func stringIDs(t *testing.T, v any) []string {
+	t.Helper()
+	switch ids := v.(type) {
+	case []string:
+		out := append([]string(nil), ids...)
+		return out
+	default:
+		t.Fatalf("ids type %T", v)
+		return nil
+	}
+}
+
+func renderedRuleIDs(rules map[string]string) []string {
+	var ids []string
+	for _, ln := range strings.Split(RenderRulesBlock(rules), "\n") {
+		ln = strings.TrimSpace(ln)
+		if !strings.HasPrefix(ln, "- (") {
+			continue
+		}
+		rest := ln[len("- ("):]
+		end := strings.IndexByte(rest, ')')
+		if end <= 0 {
+			continue
+		}
+		ids = append(ids, rest[:end])
+	}
+	return ids
 }
 
 func readJSONFile(t *testing.T, path string) map[string]any {

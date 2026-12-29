@@ -435,6 +435,69 @@ func TestProjectSessionTracePostsIdenticalBodyPrimaryLast(t *testing.T) {
 	}
 }
 
+func TestProjectSessionTracePostsRulesInject(t *testing.T) {
+	var posts []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/session/trace" || r.Method != http.MethodPost {
+			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Errorf("json: %v", err)
+		}
+		posts = append(posts, body)
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`{"contract_status":"match"}`))
+	}))
+	defer srv.Close()
+	cli := projectorClient(t, srv.URL)
+	result := ProjectSessionTrace(context.Background(), cli, ProjectOptions{
+		Handle: domain.SessionHandle{
+			SessionID: "sid-rules", Round: 1, ChatID: "c",
+			ContractID: "cid", ContractHash: "md5:h", ContractStatus: "match", Enabled: true,
+		},
+		Hops: hopsOf(
+			map[string]any{"req_id": "p1", "name": "pipeline", "status": 200, "snippet": "ok"},
+			map[string]any{"req_id": "s1", "name": "search", "status": 200, "snippet": "ok"},
+		),
+		ChatRequest: map[string]any{"messages": []any{}},
+		Inject: map[string]any{
+			"source":      "client_llm",
+			"scope_brief": map[string]any{"present": true, "sha12": "briefsha"},
+			"mini_schema": map[string]any{"present": true, "sha12": "minisha"},
+			"rules": map[string]any{
+				"present":    true,
+				"chars":      24,
+				"sha12":      "rulessha12x",
+				"preview":    "## Rules",
+				"ruleset_id": "rules:frozen",
+				"ids":        []any{"alpha", "zeta"},
+			},
+		},
+		Mode:   "analytics",
+		TurnID: "turn-rules-1",
+	})
+	if !result.OK {
+		t.Fatalf("%+v", result)
+	}
+	if len(posts) != 2 {
+		t.Fatalf("posts %d", len(posts))
+	}
+	for _, p := range posts {
+		z, _ := p["zeus_response"].(map[string]any)
+		inj, _ := z["inject"].(map[string]any)
+		got, _ := inj["rules"].(map[string]any)
+		if got["ruleset_id"] != "rules:frozen" || got["present"] != true || got["sha12"] != "rulessha12x" {
+			t.Fatalf("rules %v", got)
+		}
+		ids, _ := got["ids"].([]any)
+		if len(ids) != 2 || ids[0] != "alpha" || ids[1] != "zeta" {
+			t.Fatalf("ids %v", got["ids"])
+		}
+	}
+}
+
 func TestProjectSessionTraceSoftFailOnHTTPError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(500)

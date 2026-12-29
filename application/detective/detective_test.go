@@ -3,8 +3,12 @@
 package detective
 
 import (
+	"sort"
 	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"github.com/Koten-ai-org/zeus_client_golang/domain"
 )
 
 const systemWithInject = "You are helpful.\n\n## SCOPE BRIEF\nYelp businesses in Tampa.\n\n## MINI-SCHEMA\nBusiness: name, city\n"
@@ -219,7 +223,7 @@ func TestSliceSha12IsNotWholeSystem(t *testing.T) {
 
 func TestInjectForSessionTraceOmitsPreviewsAndMatchesSlice(t *testing.T) {
 	system := "You are helpful.\n\n## SCOPE BRIEF\nAAA\n\n## MINI-SCHEMA\nBBB\n"
-	inj := InjectForSessionTrace(system, "borrowed", false)
+	inj := InjectForSessionTrace(system, "borrowed", false, domain.FrozenRules{})
 	if inj["source"] != "borrowed" {
 		t.Fatalf("source %v", inj["source"])
 	}
@@ -236,6 +240,113 @@ func TestInjectForSessionTraceOmitsPreviewsAndMatchesSlice(t *testing.T) {
 	}
 	if _, ok := mini["text"]; ok {
 		t.Fatal("slim inject must omit text")
+	}
+}
+
+func TestInjectForSessionTraceRules(t *testing.T) {
+	pack := map[string]string{
+		"zeta":  "last",
+		"alpha": "first",
+		"mid":   "middle",
+	}
+	frozen := domain.FrozenRules{Rules: pack, RulesetID: "rules:pack1"}
+	wantIDs := []string{"zeta", "alpha", "mid"}
+	sort.Strings(wantIDs)
+
+	for _, rewind := range []bool{false, true} {
+		absent := InjectForSessionTrace("## SCOPE BRIEF\nonly\n", "client_llm", rewind, frozen)
+		rules, _ := absent["rules"].(map[string]any)
+		if rules["present"] != false || rules["chars"] != 0 {
+			t.Fatalf("absent rewind=%v %+v", rewind, rules)
+		}
+		if _, ok := rules["text"]; ok {
+			t.Fatalf("absent text rewind=%v", rewind)
+		}
+		if len(rules) != 2 {
+			t.Fatalf("absent keys %+v", rules)
+		}
+	}
+
+	system := "## SCOPE BRIEF\nAAA\n\n## Rules\n- (zeta) last\n- (alpha) café\n\n## MINI-SCHEMA\nBBB\n"
+	slice := SliceBlock(system, "rules")
+	if strings.Contains(slice, "## MINI-SCHEMA") || strings.Contains(slice, "## SCOPE BRIEF") {
+		t.Fatalf("slice %q", slice)
+	}
+	slim := InjectForSessionTrace(system, "borrowed", false, frozen)
+	rules := slim["rules"].(map[string]any)
+	if _, ok := rules["text"]; ok {
+		t.Fatal("slim omits text")
+	}
+	if _, ok := rules["truncated"]; ok {
+		t.Fatal("slim truncated")
+	}
+	if rules["present"] != true || rules["chars"] != len([]byte(slice)) {
+		t.Fatalf("slim %+v", rules)
+	}
+	if rules["sha12"] != SHA12(slice) {
+		t.Fatalf("sha %v", rules["sha12"])
+	}
+	if rules["preview"] != slice || rules["ruleset_id"] != "rules:pack1" {
+		t.Fatalf("preview/ruleset %+v", rules)
+	}
+	ids, _ := rules["ids"].([]string)
+	if len(ids) != len(wantIDs) {
+		t.Fatalf("ids %v", ids)
+	}
+	for i := range wantIDs {
+		if ids[i] != wantIDs[i] {
+			t.Fatalf("ids %v want %v", ids, wantIDs)
+		}
+		if i > 0 && ids[i] < ids[i-1] {
+			t.Fatalf("unsorted %v", ids)
+		}
+	}
+
+	rew := InjectForSessionTrace(system, "", true, frozen)
+	rewRules := rew["rules"].(map[string]any)
+	if rewRules["text"] != slice {
+		t.Fatalf("rewind text %q", rewRules["text"])
+	}
+	if _, ok := rewRules["truncated"]; ok {
+		t.Fatal("short rewind must not set truncated")
+	}
+	if rewRules["ruleset_id"] != frozen.RulesetID {
+		t.Fatal("rewind ruleset")
+	}
+
+	huge := "## Rules\n" + strings.Repeat("y", InjectSectionMaxBytes) + "\n## Later\nno\n"
+	hugeSlice := SliceBlock(huge, "rules")
+	if len([]byte(hugeSlice)) <= InjectSectionMaxBytes {
+		t.Fatal("fixture must exceed the cap")
+	}
+	capped := InjectForSessionTrace(huge, "", true, frozen)
+	cr := capped["rules"].(map[string]any)
+	if cr["truncated"] != true {
+		t.Fatalf("truncated %+v", cr["truncated"])
+	}
+	text, _ := cr["text"].(string)
+	const suffix = "\n…[truncated]"
+	if !strings.HasSuffix(text, suffix) {
+		t.Fatal("suffix")
+	}
+	body := strings.TrimSuffix(text, suffix)
+	if len([]byte(body)) > InjectSectionMaxBytes || !strings.HasPrefix(hugeSlice, body) {
+		t.Fatalf("cap len %d", len([]byte(body)))
+	}
+	if cr["chars"] != len([]byte(hugeSlice)) {
+		t.Fatalf("chars %v want %d", cr["chars"], len([]byte(hugeSlice)))
+	}
+	prev, _ := cr["preview"].(string)
+	if utf8.RuneCountInString(prev) != previewMax {
+		t.Fatalf("preview runes %d", utf8.RuneCountInString(prev))
+	}
+	slimHuge := InjectForSessionTrace(huge, "", false, frozen)
+	sh := slimHuge["rules"].(map[string]any)
+	if _, ok := sh["text"]; ok {
+		t.Fatal("huge slim text")
+	}
+	if _, ok := sh["truncated"]; ok {
+		t.Fatal("huge slim truncated")
 	}
 }
 

@@ -115,15 +115,20 @@ func MergeRulesFrozen(base, overlay map[string]string, frozen bool) map[string]s
 	return out
 }
 
+// SortedRuleIDs returns pack keys in the order RenderRulesBlock writes them.
+func SortedRuleIDs(rules map[string]string) []string {
+	ids := make([]string, 0, len(rules))
+	for id := range rules {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
 // RulesetIDFor is a stable short id for a frozen rules pack (not a contract stamp).
 func RulesetIDFor(pack map[string]string) string {
-	keys := make([]string, 0, len(pack))
-	for k := range pack {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
 	ordered := make(map[string]string, len(pack))
-	for _, k := range keys {
+	for _, k := range SortedRuleIDs(pack) {
 		ordered[k] = pack[k]
 	}
 	blob, err := compactJSONNoHTML(ordered)

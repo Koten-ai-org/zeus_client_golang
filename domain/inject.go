@@ -13,6 +13,7 @@ const (
 	injectPreviewMax  = 400
 	scopeBriefHeading = "## SCOPE BRIEF"
 	miniSchemaHeading = "## MINI-SCHEMA"
+	rulesHeading      = "## Rules"
 )
 
 // SHA12 is sha256 hex truncated to 12 chars (Python sha12). Empty text → "".
@@ -24,13 +25,14 @@ func SHA12(text string) string {
 	return hex.EncodeToString(sum[:])[:12]
 }
 
-// SliceBlock returns the marked BRIEF or MINI block (empty if absent).
+// SliceBlock returns the marked BRIEF, MINI, or Rules block (empty if absent).
 // Brief stops at ## MINI-SCHEMA; mini keeps ### entity headings.
+// Rules is the ## Rules heading through the line before the next ## heading.
 // Result is stripped so sha12 matches Hub sectionFromText.
 func SliceBlock(text, kind string) string {
-	src := text
-	if kind == "brief" {
-		full := extractMarkdownSection(src, scopeBriefHeading)
+	switch kind {
+	case "brief":
+		full := extractMarkdownSection(text, scopeBriefHeading)
 		if full == "" {
 			return ""
 		}
@@ -38,12 +40,19 @@ func SliceBlock(text, kind string) string {
 			full = strings.TrimRight(full[:i], "\n")
 		}
 		return strings.TrimSpace(full)
+	case "rules":
+		full := extractMarkdownSection(text, rulesHeading)
+		if full == "" {
+			return ""
+		}
+		return strings.TrimSpace(full)
+	default:
+		full := extractMarkdownSection(text, miniSchemaHeading)
+		if full == "" {
+			return ""
+		}
+		return strings.TrimSpace(full)
 	}
-	full := extractMarkdownSection(src, miniSchemaHeading)
-	if full == "" {
-		return ""
-	}
-	return strings.TrimSpace(full)
 }
 
 func extractMarkdownSection(text, headingPrefix string) string {
@@ -194,12 +203,67 @@ func injectSection(sliceText, kind string) InjectSection {
 	return out
 }
 
+// FrozenRules is the session pack (Rules and RulesetID after freeze).
+type FrozenRules struct {
+	Rules     map[string]string
+	RulesetID string
+}
+
+// InjectRules is the slim ## Rules slice. Rewind text is not stored here.
+type InjectRules struct {
+	Present   bool
+	Chars     int
+	SHA12     string
+	Preview   string
+	RulesetID string
+	IDs       []string
+}
+
+// Map is the Hub dict shape (no text).
+func (s InjectRules) Map() map[string]any {
+	if !s.Present {
+		return map[string]any{"present": false, "chars": 0}
+	}
+	ids := s.IDs
+	if ids == nil {
+		ids = []string{}
+	}
+	return map[string]any{
+		"present":    true,
+		"chars":      s.Chars,
+		"sha12":      s.SHA12,
+		"preview":    s.Preview,
+		"ruleset_id": s.RulesetID,
+		"ids":        ids,
+	}
+}
+
+func injectRules(sliceText string, rules map[string]string, rulesetID string) InjectRules {
+	text := strings.TrimSpace(sliceText)
+	if text == "" {
+		return InjectRules{}
+	}
+	return InjectRules{
+		Present:   true,
+		Chars:     utf8Len(text),
+		SHA12:     SHA12(text),
+		Preview:   runePreview(text, injectPreviewMax),
+		RulesetID: rulesetID,
+		IDs:       SortedRuleIDs(rules),
+	}
+}
+
 // InjectBag is Hub-shaped zeus_response.inject / public_trace.inject.
+// rules is a client-tape key beside scope_brief and mini_schema.
+// Rewind text exists only on the detective bag when rewind is on.
+// This repo does not change Hub inject_inspect.go. The key survives on a
+// Zeus tape only if Hub stores unknown inject keys as posted.
 type InjectBag struct {
 	Source      string
 	SystemChars int
 	ScopeBrief  InjectSection
 	MiniSchema  InjectSection
+	Rules       InjectRules
 }
 
 // Map is the Hub dict shape.
@@ -213,6 +277,7 @@ func (b InjectBag) Map() map[string]any {
 		"system_chars": b.SystemChars,
 		"scope_brief":  b.ScopeBrief.Map(),
 		"mini_schema":  b.MiniSchema.Map(),
+		"rules":        b.Rules.Map(),
 	}
 }
 
@@ -222,9 +287,11 @@ func (b InjectBag) BriefSHA12() string { return b.ScopeBrief.SHA12 }
 // MiniSHA12 is inject_slice_sha12s[1].
 func (b InjectBag) MiniSHA12() string { return b.MiniSchema.SHA12 }
 
-// InjectProofBag parses SCOPE BRIEF / MINI-SCHEMA slices from the system prompt
-// actually sent (Python inject_for_session_trace). Hash-excluded Bag B.
-func InjectProofBag(system, source string) InjectBag {
+// InjectProofBag parses SCOPE BRIEF / MINI-SCHEMA / ## Rules slices from the
+// system prompt actually sent (Python inject_for_session_trace). Hash-excluded
+// Bag B. frozen is the pack after PrepareSettings and supplies ruleset_id and
+// ids. Rules text is omitted.
+func InjectProofBag(system, source string, frozen FrozenRules) InjectBag {
 	sys := system
 	if source == "" {
 		source = "client_llm"
@@ -234,5 +301,6 @@ func InjectProofBag(system, source string) InjectBag {
 		SystemChars: utf8Len(sys),
 		ScopeBrief:  injectSection(SliceBlock(sys, "brief"), "brief"),
 		MiniSchema:  injectSection(SliceBlock(sys, "mini"), "mini"),
+		Rules:       injectRules(SliceBlock(sys, "rules"), frozen.Rules, frozen.RulesetID),
 	}
 }

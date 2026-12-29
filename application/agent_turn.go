@@ -338,6 +338,7 @@ func RunAgentTurn(ctx context.Context, req TurnRequest, opts RunAgentTurnOpts) T
 		in.chatRequest = req.ChatRequest
 		in.hubBaseURL = opts.DebugPolicy.HubBaseURL
 		in.detectiveOn = debugGatherOn(opts.DebugPolicy, opts.StampUser)
+		in.rewind = opts.DebugPolicy.Rewind
 		in.env = opts.Env
 		return finishTurn(in)
 	}
@@ -674,6 +675,7 @@ type turnFinish struct {
 	chatRequest map[string]any
 	hubBaseURL  string
 	detectiveOn bool
+	rewind      bool
 	env         map[string]string
 	insight     *insightApplied
 }
@@ -794,6 +796,10 @@ func finishTurn(in turnFinish) TurnResult {
 		publicHops = nil
 		publicSteps = nil
 	}
+	inject := detective.InjectForSessionTrace(sys, "", in.rewind, domain.FrozenRules{
+		Rules:     in.settings.Rules,
+		RulesetID: in.settings.RulesetID,
+	})
 	public := projectors.BuildPublicTrace(projectors.PublicTrace{
 		TurnID:              in.turnID,
 		Answer:              answer,
@@ -809,6 +815,7 @@ func finishTurn(in turnFinish) TurnResult {
 		Steps:               publicSteps,
 		Tokens:              tokens,
 		Session:             sessionBlock,
+		Inject:              inject,
 		Stamp:               stampMap,
 	})
 	aiFlag := in.settings.AIProcessResult

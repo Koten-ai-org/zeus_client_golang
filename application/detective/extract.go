@@ -5,7 +5,6 @@ package detective
 import (
 	"fmt"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -30,65 +29,6 @@ func SHA12(text string) string { return domain.SHA12(text) }
 // SliceBlock is domain.SliceBlock.
 func SliceBlock(text, kind string) string { return domain.SliceBlock(text, kind) }
 
-func utf8Len(text string) int { return len([]byte(text)) }
-
-func parseBriefScopeMode(section string) (scopeLine, modeLine string) {
-	for _, ln := range strings.Split(section, "\n") {
-		t := strings.TrimSpace(ln)
-		low := strings.ToLower(t)
-		if strings.HasPrefix(low, "scope:") {
-			rest := strings.TrimSpace(t[len("scope:"):])
-			fields := strings.Fields(rest)
-			if len(fields) > 0 {
-				scopeLine = fields[0]
-			}
-			if scopeLine == "(unscoped)" {
-				scopeLine = ""
-			}
-		}
-		if strings.HasPrefix(low, "mode:") {
-			rest := strings.TrimSpace(t[len("mode:"):])
-			fields := strings.Fields(rest)
-			if len(fields) > 0 {
-				modeLine = fields[0]
-			}
-		}
-	}
-	return scopeLine, modeLine
-}
-
-func parseMiniEntityTypes(section string) []string {
-	var out []string
-	seen := map[string]struct{}{}
-	for _, ln := range strings.Split(section, "\n") {
-		t := strings.TrimSpace(ln)
-		if !strings.HasPrefix(t, "### ") {
-			continue
-		}
-		rest := strings.TrimSpace(t[4:])
-		name := rest
-		cut := -1
-		for i, ch := range rest {
-			if ch == ' ' || ch == '\t' || ch == '(' {
-				cut = i
-				break
-			}
-		}
-		if cut > 0 {
-			name = strings.TrimSpace(rest[:cut])
-		}
-		if name == "" {
-			continue
-		}
-		if _, ok := seen[name]; ok {
-			continue
-		}
-		seen[name] = struct{}{}
-		out = append(out, name)
-	}
-	return out
-}
-
 func capSectionText(text string, maxBytes int) (string, bool) {
 	if maxBytes <= 0 {
 		maxBytes = InjectSectionMaxBytes
@@ -102,73 +42,6 @@ func capSectionText(text string, maxBytes int) (string, bool) {
 		clipped = strings.ToValidUTF8(clipped, "")
 	}
 	return clipped + "\n…[truncated]", true
-}
-
-func injectSection(sliceText, kind string, includeText bool) map[string]any {
-	text := strings.TrimSpace(sliceText)
-	if text == "" {
-		return map[string]any{"present": false, "chars": 0}
-	}
-	out := map[string]any{
-		"present": true,
-		"chars":   utf8Len(text),
-		"sha12":   SHA12(text),
-		"preview": clipRunes(text, previewMax),
-	}
-	switch kind {
-	case "brief":
-		scopeLine, modeLine := parseBriefScopeMode(text)
-		if scopeLine != "" {
-			out["scope_line"] = scopeLine
-		}
-		if modeLine != "" {
-			out["mode_line"] = modeLine
-		}
-	case "mini":
-		if types := parseMiniEntityTypes(text); len(types) > 0 {
-			out["entity_types"] = types
-		}
-	}
-	if includeText {
-		capped, truncated := capSectionText(text, InjectSectionMaxBytes)
-		out["text"] = capped
-		if truncated {
-			out["truncated"] = true
-		}
-	}
-	return out
-}
-
-func sortedRuleIDs(rules map[string]string) []string {
-	ids := make([]string, 0, len(rules))
-	for id := range rules {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	return ids
-}
-
-func injectRulesSection(sliceText string, rules map[string]string, rulesetID string, includeText bool) map[string]any {
-	text := strings.TrimSpace(sliceText)
-	if text == "" {
-		return map[string]any{"present": false, "chars": 0}
-	}
-	out := map[string]any{
-		"present":    true,
-		"chars":      utf8Len(text),
-		"sha12":      SHA12(text),
-		"preview":    clipRunes(text, previewMax),
-		"ruleset_id": rulesetID,
-		"ids":        sortedRuleIDs(rules),
-	}
-	if includeText {
-		capped, truncated := capSectionText(text, InjectSectionMaxBytes)
-		out["text"] = capped
-		if truncated {
-			out["truncated"] = true
-		}
-	}
-	return out
 }
 
 func clipRunes(s string, n int) string {
@@ -334,22 +207,30 @@ func CatalogFlagsOf(system string, catalog map[string]any) map[string]any {
 }
 
 // InjectForSessionTrace is Hub-shaped zeus_response.inject / public_trace.inject.
-// frozen is the pack after PrepareSettings (Rules and RulesetID).
-// rules is a client-tape key beside scope_brief and mini_schema. Rewind text
-// exists only on the detective bag when rewind is on. This repo does not
-// change Hub inject_inspect.go. The key survives on a Zeus tape only if Hub
-// stores unknown inject keys as posted.
+// The slim fields come from domain.InjectProofBag. Rewind text is stamped
+// here only, on scope_brief, mini_schema, and rules, when rewind is on.
+// This repo does not change Hub inject_inspect.go. The rules key survives on
+// a Zeus tape only if Hub stores unknown inject keys as posted.
 func InjectForSessionTrace(system, source string, rewind bool, frozen domain.FrozenRules) map[string]any {
-	if source == "" {
-		source = "client_llm"
+	out := domain.InjectProofBag(system, source, frozen).Map()
+	if !rewind {
+		return out
 	}
-	sys := system
-	return map[string]any{
-		"source":       source,
-		"system_chars": utf8Len(sys),
-		"scope_brief":  injectSection(SliceBlock(sys, "brief"), "brief", rewind),
-		"mini_schema":  injectSection(SliceBlock(sys, "mini"), "mini", rewind),
-		"rules":        injectRulesSection(SliceBlock(sys, "rules"), frozen.Rules, frozen.RulesetID, rewind),
+	stampRewindText(out["scope_brief"], SliceBlock(system, "brief"))
+	stampRewindText(out["mini_schema"], SliceBlock(system, "mini"))
+	stampRewindText(out["rules"], SliceBlock(system, "rules"))
+	return out
+}
+
+func stampRewindText(section any, sliceText string) {
+	sec, ok := section.(map[string]any)
+	if !ok || sec["present"] != true {
+		return
+	}
+	capped, truncated := capSectionText(strings.TrimSpace(sliceText), InjectSectionMaxBytes)
+	sec["text"] = capped
+	if truncated {
+		sec["truncated"] = true
 	}
 }
 

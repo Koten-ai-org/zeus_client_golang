@@ -3,7 +3,6 @@
 package domain
 
 import (
-	"sort"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -64,7 +63,7 @@ func TestSliceBlockRules(t *testing.T) {
 
 func TestInjectProofBagSHA12(t *testing.T) {
 	sys := catalogWithBrief()["messages"].([]any)[0].(map[string]any)["content"].(string)
-	bag := InjectProofBag(sys, "")
+	bag := InjectProofBag(sys, "", FrozenRules{})
 	if !bag.ScopeBrief.Present || !bag.MiniSchema.Present {
 		t.Fatalf("%+v", bag)
 	}
@@ -112,8 +111,7 @@ func TestInjectProofBagRulesSlim(t *testing.T) {
 		t.Fatalf("ruleset %v", rulesMap["ruleset_id"])
 	}
 	ids, _ := rulesMap["ids"].([]string)
-	want := []string{"zeta", "alpha", "mid", "beta"}
-	sort.Strings(want)
+	want := SortedRuleIDs(rules)
 	if len(ids) != len(want) {
 		t.Fatalf("ids %v", ids)
 	}

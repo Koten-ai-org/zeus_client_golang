@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -1013,11 +1012,7 @@ func TestPublicTraceRewindInjectIncludesFrozenRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantIDs := make([]string, 0, len(pack))
-	for id := range pack {
-		wantIDs = append(wantIDs, id)
-	}
-	sort.Strings(wantIDs)
+	wantIDs := domain.SortedRuleIDs(pack)
 	rendered := renderedRuleIDs(pack)
 	if len(rendered) != len(wantIDs) {
 		t.Fatalf("render %v want %v", rendered, wantIDs)

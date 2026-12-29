@@ -5,7 +5,6 @@ package domain
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -239,15 +238,6 @@ func (s InjectRules) Map() map[string]any {
 	}
 }
 
-func sortedRuleIDs(rules map[string]string) []string {
-	ids := make([]string, 0, len(rules))
-	for id := range rules {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	return ids
-}
-
 func injectRules(sliceText string, rules map[string]string, rulesetID string) InjectRules {
 	text := strings.TrimSpace(sliceText)
 	if text == "" {
@@ -259,7 +249,7 @@ func injectRules(sliceText string, rules map[string]string, rulesetID string) In
 		SHA12:     SHA12(text),
 		Preview:   runePreview(text, injectPreviewMax),
 		RulesetID: rulesetID,
-		IDs:       sortedRuleIDs(rules),
+		IDs:       SortedRuleIDs(rules),
 	}
 }
 
@@ -299,12 +289,9 @@ func (b InjectBag) MiniSHA12() string { return b.MiniSchema.SHA12 }
 
 // InjectProofBag parses SCOPE BRIEF / MINI-SCHEMA / ## Rules slices from the
 // system prompt actually sent (Python inject_for_session_trace). Hash-excluded
-// Bag B. Optional FrozenRules fills ruleset_id and ids. Rules text is omitted.
-func InjectProofBag(system, source string, frozen ...FrozenRules) InjectBag {
-	var pack FrozenRules
-	if len(frozen) > 0 {
-		pack = frozen[0]
-	}
+// Bag B. frozen is the pack after PrepareSettings and supplies ruleset_id and
+// ids. Rules text is omitted.
+func InjectProofBag(system, source string, frozen FrozenRules) InjectBag {
 	sys := system
 	if source == "" {
 		source = "client_llm"
@@ -314,6 +301,6 @@ func InjectProofBag(system, source string, frozen ...FrozenRules) InjectBag {
 		SystemChars: utf8Len(sys),
 		ScopeBrief:  injectSection(SliceBlock(sys, "brief"), "brief"),
 		MiniSchema:  injectSection(SliceBlock(sys, "mini"), "mini"),
-		Rules:       injectRules(SliceBlock(sys, "rules"), pack.Rules, pack.RulesetID),
+		Rules:       injectRules(SliceBlock(sys, "rules"), frozen.Rules, frozen.RulesetID),
 	}
 }

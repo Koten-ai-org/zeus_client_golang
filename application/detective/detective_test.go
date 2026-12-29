@@ -3,7 +3,6 @@
 package detective
 
 import (
-	"sort"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -250,8 +249,7 @@ func TestInjectForSessionTraceRules(t *testing.T) {
 		"mid":   "middle",
 	}
 	frozen := domain.FrozenRules{Rules: pack, RulesetID: "rules:pack1"}
-	wantIDs := []string{"zeta", "alpha", "mid"}
-	sort.Strings(wantIDs)
+	wantIDs := domain.SortedRuleIDs(pack)
 
 	for _, rewind := range []bool{false, true} {
 		absent := InjectForSessionTrace("## SCOPE BRIEF\nonly\n", "client_llm", rewind, frozen)

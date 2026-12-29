@@ -257,13 +257,8 @@ func RenderRulesBlock(rules map[string]string) string {
 	if len(rules) == 0 {
 		return ""
 	}
-	keys := make([]string, 0, len(rules))
-	for k := range rules {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
 	lines := []string{RulesHeading, ""}
-	for _, rid := range keys {
+	for _, rid := range domain.SortedRuleIDs(rules) {
 		lines = append(lines, "- ("+rid+") "+rules[rid])
 	}
 	lines = append(lines, "",

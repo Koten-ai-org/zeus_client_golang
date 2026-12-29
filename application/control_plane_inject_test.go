@@ -52,7 +52,7 @@ func TestInjectKeepsContractHashStable(t *testing.T) {
 	chat := catalogWithBrief()
 	before := domain.ComputeContractHash(chat)
 	sys0 := chat["messages"].([]any)[0].(map[string]any)["content"].(string)
-	proof0 := domain.InjectProofBag(sys0, "")
+	proof0 := domain.InjectProofBag(sys0, "", domain.FrozenRules{})
 	settings := mustPrepare(t, map[string]any{
 		"company_context": "We are a craft beer marketplace.",
 		"rules":           map[string]any{"seasonal": "Prefer seasonal beers when asked."},
@@ -77,7 +77,7 @@ func TestInjectKeepsContractHashStable(t *testing.T) {
 			t.Fatalf("missing %q in\n%s", want, content)
 		}
 	}
-	proof1 := domain.InjectProofBag(content, "")
+	proof1 := domain.InjectProofBag(content, "", domain.FrozenRules{})
 	if proof0.BriefSHA12() == "" || proof0.BriefSHA12() != proof1.BriefSHA12() {
 		t.Fatalf("brief sha12 %s → %s", proof0.BriefSHA12(), proof1.BriefSHA12())
 	}
@@ -94,13 +94,14 @@ func TestRulesInjectKeepsContractHashAndSliceSHA12(t *testing.T) {
 	chat := catalogWithBrief()
 	before := domain.ComputeContractHash(chat)
 	sys0 := chat["messages"].([]any)[0].(map[string]any)["content"].(string)
-	proof0 := domain.InjectProofBag(sys0, "")
 	settings := mustPrepare(t, map[string]any{
 		"rules": map[string]any{
 			"zeta":  "Prefer zeta.",
 			"alpha": "Prefer alpha.",
 		},
 	})
+	pack := domain.FrozenRules{Rules: settings.Rules, RulesetID: settings.RulesetID}
+	proof0 := domain.InjectProofBag(sys0, "", pack)
 	afterDoc := ApplyControlPlaneInject(chat, settings)
 	after := domain.ComputeContractHash(afterDoc)
 	if before != after {
@@ -110,12 +111,30 @@ func TestRulesInjectKeepsContractHashAndSliceSHA12(t *testing.T) {
 	if !strings.Contains(content, "## Rules") || !strings.Contains(content, "alpha") {
 		t.Fatalf("rules not spliced\n%s", content)
 	}
-	proof1 := domain.InjectProofBag(content, "")
+	proof1 := domain.InjectProofBag(content, "", pack)
 	if proof0.BriefSHA12() == "" || proof0.BriefSHA12() != proof1.BriefSHA12() {
 		t.Fatalf("brief sha12 %s → %s", proof0.BriefSHA12(), proof1.BriefSHA12())
 	}
 	if proof0.MiniSHA12() == "" || proof0.MiniSHA12() != proof1.MiniSHA12() {
 		t.Fatalf("mini sha12 %s → %s", proof0.MiniSHA12(), proof1.MiniSHA12())
+	}
+	if proof0.Rules.Present {
+		t.Fatal("rules section before inject")
+	}
+	if !proof1.Rules.Present || proof1.Rules.RulesetID != settings.RulesetID {
+		t.Fatalf("ruleset %+v", proof1.Rules)
+	}
+	wantIDs := domain.SortedRuleIDs(settings.Rules)
+	if len(proof1.Rules.IDs) != len(wantIDs) {
+		t.Fatalf("ids %v want %v", proof1.Rules.IDs, wantIDs)
+	}
+	for i := range wantIDs {
+		if proof1.Rules.IDs[i] != wantIDs[i] {
+			t.Fatalf("ids %v want %v", proof1.Rules.IDs, wantIDs)
+		}
+	}
+	if _, ok := proof1.Map()["rules"].(map[string]any)["text"]; ok {
+		t.Fatal("proof bag omits rules text")
 	}
 }
 
